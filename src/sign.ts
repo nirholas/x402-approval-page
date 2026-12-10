@@ -1,16 +1,19 @@
 /**
  * HMAC-SHA256 signing over canonical JSON.
  *
- * Every artifact this store returns (order confirmations, download tokens,
- * fulfillment records) is signed so buyers and third parties can verify it
- * offline with the shared SIGNING_SECRET, or via GET /verify.
+ * Every artifact this service returns (the new request, grants, outcomes) is
+ * signed. HMAC is symmetric: whoever can check a signature holds the same
+ * SIGNING_SECRET and could also forge one, so verification is either done by
+ * this server (`POST /verify`) or by a party the operator shares the secret with.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 const DEFAULT_DEV_SECRET = "x402-approval-page-dev-secret-change-me";
 
 export function signingSecret(): string {
-  return process.env.SIGNING_SECRET ?? DEFAULT_DEV_SECRET;
+  // An empty value counts as unset: `SIGNING_SECRET=` (as copied from
+  // .env.example) must not become an empty HMAC key that anyone can reproduce.
+  return process.env.SIGNING_SECRET || DEFAULT_DEV_SECRET;
 }
 
 /** Deterministic JSON: object keys sorted recursively, no whitespace. */

@@ -20,7 +20,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { canonicalize, sign, signArtifact, type SignedArtifact } from "./sign.js";
+import { canonicalize, sign, signArtifact, verify, type SignedArtifact } from "./sign.js";
 
 export type Decision = "pending" | "approved" | "declined" | "expired";
 
@@ -63,8 +63,14 @@ export class ApprovalError extends Error {
   }
 }
 
-const MAX_AMOUNT_USD = Number(process.env.MAX_APPROVAL_USD || 100);
-const DEFAULT_TTL = Number(process.env.DEFAULT_TTL_SECONDS || 3600);
+/** A positive finite number from the environment, or the fallback. A typo must not disable a limit. */
+function positiveEnv(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+const MAX_AMOUNT_USD = positiveEnv("MAX_APPROVAL_USD", 100);
+const DEFAULT_TTL = positiveEnv("DEFAULT_TTL_SECONDS", 3600);
 const DATA_FILE = process.env.DATA_FILE || join(process.cwd(), "data", "requests.json");
 
 const store = new Map<string, ApprovalRequest>();
@@ -122,10 +128,11 @@ export function toPublic(r: ApprovalRequest): PublicRequest {
  *
  * A paid route must answer an unpaid request with a 402 *before* it validates
  * anything, so discovery probes and agents always reach a real challenge with
- * both rails in `accepts` instead of a bare 404. Whether the id exists is the
- * handler's business, after payment: it answers 404 / 409, or replays the same
- * grant for an already-approved request. Pricing those cases at the floor keeps
- * that unavoidable "pay first, find out second" cost down to a rounding error.
+ * both rails in `accepts` instead of a bare 404. Once a call carries a payment,
+ * the paywall precheck (`pollProblem`, `approveProblem`) answers 404 / 409 for an
+ * unknown, declined or expired request before anything settles. The one paid
+ * case left at the floor is an already-approved request, which replays the same
+ * grant for a rounding error.
  */
 export const NOMINAL_PRICE = "$0.0001";
 
@@ -139,8 +146,8 @@ export const MIN_AMOUNT_USD = 0.0001;
  */
 export function priceFor(requestId: string): string {
   const r = load().get(requestId);
-  if (!r) return NOMINAL_PRICE; // unknown id — the handler 404s once paid
-  if (settle(r).decision !== "pending") return NOMINAL_PRICE; // decided — grant replay or 409
+  if (!r) return NOMINAL_PRICE; // unknown id — the paywall precheck answers 404 before settling
+  if (settle(r).decision !== "pending") return NOMINAL_PRICE; // decided — an approved request replays its grant, declined or expired is a 409 before settling
   return `$${r.amountUsd.toFixed(6).replace(/0+$/, "").replace(/\.$/, ".0")}`;
 }
 
@@ -148,7 +155,8 @@ export function priceFor(requestId: string): string {
 
 /** Free. The agent opens a request and gets back a link to send a human. */
 export function create(body: Record<string, unknown>, baseUrl: string) {
-  const amountUsd = typeof body.amountUsd === "number" ? body.amountUsd : Number(body.amountUsd);
+  const rawAmount = body.amountUsd;
+  const amountUsd = typeof rawAmount === "number" || typeof rawAmount === "string" ? Number(rawAmount) : NaN;
   if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
     throw new ApprovalError(400, "INVALID_AMOUNT", "amountUsd must be a positive number");
   }
@@ -174,7 +182,11 @@ export function create(body: Record<string, unknown>, baseUrl: string) {
     throw new ApprovalError(400, "REASON_REQUIRED", "reason is required — a human is being asked to spend money");
   }
 
-  const ttl = Math.min(Number(body.expiresInSeconds) || DEFAULT_TTL, 86_400);
+  const requestedTtl = Number(body.expiresInSeconds);
+  if (Number.isFinite(requestedTtl) && requestedTtl < 0) {
+    throw new ApprovalError(400, "INVALID_TTL", "expiresInSeconds must be positive: a negative value is a request that has already expired");
+  }
+  const ttl = Math.min(requestedTtl > 0 ? requestedTtl : DEFAULT_TTL, 86_400);
   const now = new Date();
   const requestId = `apr_${randomBytes(9).toString("hex")}`;
 
@@ -345,16 +357,44 @@ export function outcome(requestId: string): SignedArtifact<Outcome> {
   return signArtifact(outcomeOf(get(requestId)));
 }
 
-/** Verify any artifact this service signed, without holding the secret. */
+/** Check any artifact this service signed. Needs this server's SIGNING_SECRET, so only this server (or a holder of the secret) can answer. */
 export function verifyArtifact(payload: unknown, signature: string) {
-  return { valid: sign(payload) === signature, canonical: canonicalize(payload) };
+  return { valid: verify(payload, signature), canonical: canonicalize(payload) };
 }
 
-/** Recent requests, newest first — powers the demo gallery. Never leaks agentToken. */
-export function recent(limit = 20): PublicRequest[] {
+/**
+ * Recent requests, newest first, for the free demo gallery. Never leaks the
+ * agentToken, and never the grantToken either: that token is what the paid poll
+ * sells, so a free listing must not hand it out.
+ */
+export function recent(limit = 20): Omit<PublicRequest, "grantToken">[] {
   return [...load().values()]
     .map(settle)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .slice(0, limit)
-    .map(toPublic);
+    .map((r) => {
+      const { grantToken: _grantToken, ...listed } = toPublic(r);
+      return listed;
+    });
+}
+
+/**
+ * What the paywall can refuse without taking payment, for `GET /requests/:id`.
+ * An unknown id is a 404 the caller should not pay to hear.
+ */
+export function pollProblem(requestId: string): ApprovalError | null {
+  return load().has(requestId) ? null : new ApprovalError(404, "NOT_FOUND", `no approval request ${requestId}`);
+}
+
+/**
+ * The same for `POST /requests/:id/approve`: an unknown id is a 404, and a
+ * request that was declined or has expired can no longer be approved (409).
+ * A pending request is approvable and an approved one replays its grant.
+ */
+export function approveProblem(requestId: string): ApprovalError | null {
+  const r = load().get(requestId);
+  if (!r) return new ApprovalError(404, "NOT_FOUND", `no approval request ${requestId}`);
+  const decision = settle(r).decision;
+  if (decision === "pending" || decision === "approved") return null;
+  return new ApprovalError(409, "ALREADY_DECIDED", `request ${requestId} is ${decision}`);
 }

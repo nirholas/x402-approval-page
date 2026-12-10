@@ -66,8 +66,8 @@ const SOLANA_ENABLED = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(SOLANA_PAY_TO);
  * straight through to the handler. Do not use it to reject requests that look
  * wrong: a paid route must answer with a 402 challenge *before* it validates
  * anything, or discovery probes (and agents sizing up the route) see a 404
- * instead of the payment requirements. Price the odd cases nominally and let
- * the handler decide once payment has settled.
+ * instead of the payment requirements. Price the odd cases nominally, and use a
+ * route `precheck` to refuse what can never succeed once a payment is attached.
  */
 export type RoutePrice = string | ((req: Request) => string | undefined);
 
@@ -77,7 +77,22 @@ export type RoutePrice = string | ((req: Request) => string | undefined);
  * agents (and x402scan) can read the invocation contract straight off the
  * challenge; supply it from `ROUTE_SCHEMAS` in `./schemas.js`.
  */
-export type RouteSpec = { price: RoutePrice; description: string; outputSchema?: RouteSchema };
+export type RouteSpec = {
+  price: RoutePrice;
+  description: string;
+  outputSchema?: RouteSchema;
+  /**
+   * Refuses a request that carries a payment but can never succeed (an unknown
+   * id, an already declined request). It runs after the X-PAYMENT header has
+   * been read and before the facilitator is asked to settle, so the caller is
+   * not charged for the refusal. An unpaid request is still challenged with a
+   * 402 first, whatever the precheck would say.
+   */
+  precheck?: (req: Request) => RoutePrecheckProblem | null;
+};
+
+/** A refusal the paywall sends, free of charge, instead of settling. */
+export type RoutePrecheckProblem = { status: number; body: unknown };
 
 export type RoutePrices = Record<string, RouteSpec>;
 
@@ -165,7 +180,12 @@ function resourceUrl(req: Request): string {
 }
 
 /** The matched route with its price resolved to a concrete amount for this request. */
-type MatchedRoute = { price: string; description: string; outputSchema?: RouteSchema };
+type MatchedRoute = {
+  price: string;
+  description: string;
+  outputSchema?: RouteSchema;
+  precheck?: RouteSpec["precheck"];
+};
 
 function matchRoute(prices: RoutePrices, req: Request): MatchedRoute | undefined {
   const path = req.baseUrl + req.path;
@@ -176,7 +196,7 @@ function matchRoute(prices: RoutePrices, req: Request): MatchedRoute | undefined
     if (!rx.test(path)) continue;
     const price = typeof cfg.price === "function" ? cfg.price(req) : cfg.price;
     if (price === undefined) return undefined;
-    return { price, description: cfg.description, outputSchema: cfg.outputSchema };
+    return { price, description: cfg.description, outputSchema: cfg.outputSchema, precheck: cfg.precheck };
   }
   return undefined;
 }
@@ -229,7 +249,14 @@ export function paywall(prices: RoutePrices): RequestHandler {
       return;
     }
 
-    // 3. Pick the facilitator for that rail and verify + settle.
+    // 3. Refuse what can never succeed before taking the money.
+    const problem = route.precheck?.(req);
+    if (problem) {
+      res.status(problem.status).json(problem.body);
+      return;
+    }
+
+    // 4. Pick the facilitator for that rail and verify + settle.
     const isSolana = String(requirement.network).startsWith("solana");
     const facilitator = isSolana ? svmFacilitator : evmFacilitator;
     try {
@@ -243,7 +270,7 @@ export function paywall(prices: RoutePrices): RequestHandler {
         res.status(402).json(challenge(`Settlement failed: ${settlement.errorReason ?? "unknown reason"}`));
         return;
       }
-      // 4. Receipt goes back with the artifact in the very same response.
+      // 5. Receipt goes back with the artifact in the very same response.
       res.setHeader(
         "X-PAYMENT-RESPONSE",
         safeBase64Encode(
