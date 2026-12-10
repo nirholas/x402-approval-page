@@ -98,7 +98,7 @@ body. There is nothing to wait on and nothing delivered later.
 | `declined` | A human said no. `note` may explain. | Do not retry this request. |
 | `expired` | Nobody acted before `expiresAt`. | Open a new request if it still matters. |
 
-**Errors**: `402`, `404 NOT_FOUND`.
+**Errors**: `402`, `404 NOT_FOUND` (free: refused before settlement once the call carries an `X-PAYMENT` header).
 
 ---
 
@@ -139,10 +139,12 @@ Paying it **is** the approval. The signed grant comes back in the same response.
 Idempotent: paying twice returns the same grant rather than minting a second one or charging
 again. The paywall runs before the lookup, so an unpaid call gets the 402 challenge whether or not
 the id exists. A request that is unknown or already decided has no invoice to quote and is
-challenged at a nominal **$0.0001**; the handler answers `404` / `409` once that payment
-settles.
+challenged at a nominal **$0.0001**. Once the call carries an `X-PAYMENT` header, an unknown id
+is a `404` and a declined or expired request a `409`, both answered before the payment settles, so
+neither costs anything. An already approved request settles at the nominal price and replays its
+grant.
 
-**Errors**: `402`, `404 NOT_FOUND`, `409 ALREADY_DECIDED`.
+**Errors**: `402`, `404 NOT_FOUND` and `409 ALREADY_DECIDED` (both free: refused before settlement).
 
 ---
 
@@ -176,7 +178,9 @@ the approve route, plus a decline button.
 ## GET /requests — free
 
 Recent requests on this deployment, newest first. `?limit=` (default 20). Never includes
-`agentToken`.
+`agentToken` or `grantToken`: the grant token is only returned by the paid poll and the approval.
+The ids it lists are enough to approve or decline a pending request, so an operator who does not
+want that should not expose this route.
 
 ---
 
@@ -184,7 +188,7 @@ Recent requests on this deployment, newest first. `?limit=` (default 20). Never 
 
 `{ payload, signature }` → `{ valid: true|false, canonical: "…" }` for any grant or outcome this
 service signed. `canonical` is the exact string that was HMAC'd — keys sorted recursively, no
-whitespace — so you can reproduce the signature offline with `SIGNING_SECRET`.
+whitespace — so anyone holding the `SIGNING_SECRET` can reproduce the signature. Without the secret only this server can check it.
 
 ---
 
@@ -248,9 +252,9 @@ On success the `200` carries the artifact in the body and the receipt in `X-PAYM
 
 | HTTP | code | meaning |
 |---|---|---|
-| 400 | `INVALID_AMOUNT` / `AMOUNT_TOO_LARGE` / `REASON_REQUIRED` / `INVALID_REQUEST` | malformed request; `AMOUNT_TOO_LARGE` means it exceeds `MAX_APPROVAL_USD` |
+| 400 | `INVALID_AMOUNT` / `AMOUNT_TOO_LARGE` / `REASON_REQUIRED` / `INVALID_TTL` / `INVALID_REQUEST` | malformed request; `AMOUNT_TOO_LARGE` means it exceeds `MAX_APPROVAL_USD` |
 | 402 | (x402) | payment required — pay and retry |
 | 403 | `BAD_AGENT_TOKEN` | the `agentToken` does not match this request |
-| 404 | `NOT_FOUND` | unknown request id |
-| 409 | `ALREADY_DECIDED` | already approved, declined, or expired |
+| 404 | `NOT_FOUND` | unknown request id (free on paid routes: answered before settlement) |
+| 409 | `ALREADY_DECIDED` | already declined or expired; on `/approve` and `/decline` also already approved (free on paid routes: answered before settlement) |
 | 500 | `INTERNAL` | unexpected error |

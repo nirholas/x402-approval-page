@@ -81,7 +81,7 @@
             }
           },
           "400": {
-            "description": "INVALID_AMOUNT, AMOUNT_TOO_LARGE or REASON_REQUIRED",
+            "description": "INVALID_AMOUNT, AMOUNT_TOO_LARGE, REASON_REQUIRED or INVALID_TTL",
             "content": {
               "application/json": {
                 "schema": {
@@ -304,7 +304,7 @@
             }
           },
           "404": {
-            "description": "NOT_FOUND",
+            "description": "NOT_FOUND. Answered before the payment settles, so an unknown id costs nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -332,7 +332,7 @@
       "post": {
         "summary": "The human's approval — priced at the request's own amountUsd",
         "operationId": "approveRequest",
-        "description": "Priced dynamically at exactly the amount the agent asked a human to authorize, so the 402 challenge is itself the invoice. Paying it IS the approval; the signed grant comes back in the same response. Idempotent — paying twice returns the same grant. The challenge is returned before the request is looked up, so an unpaid call always gets a 402 with both rails in accepts, even for an id that does not exist; an unknown or already-decided request has no invoice to quote and is challenged at the nominal minimum of $0.0001, after which the handler answers 404 NOT_FOUND or 409 ALREADY_DECIDED.",
+        "description": "Priced dynamically at exactly the amount the agent asked a human to authorize, so the 402 challenge is itself the invoice. Paying it IS the approval; the signed grant comes back in the same response. Idempotent — paying twice returns the same grant. The challenge is returned before the request is looked up, so an unpaid call always gets a 402 with both rails in accepts, even for an id that does not exist; an unknown or already-decided request has no invoice to quote and is challenged at the nominal minimum of $0.0001. Once the call carries an X-PAYMENT header, an unknown id is a 404 NOT_FOUND and a declined or expired request a 409 ALREADY_DECIDED, both answered before the payment settles. An already approved request settles at the nominal price and replays its grant.",
         "parameters": [
           {
             "name": "id",
@@ -444,7 +444,7 @@
             }
           },
           "404": {
-            "description": "NOT_FOUND",
+            "description": "NOT_FOUND. Answered before the payment settles, so an unknown id costs nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -454,7 +454,7 @@
             }
           },
           "409": {
-            "description": "ALREADY_DECIDED — approved, declined or expired",
+            "description": "ALREADY_DECIDED: declined or expired. Answered before the payment settles.",
             "content": {
               "application/json": {
                 "schema": {
@@ -674,7 +674,7 @@
             }
           },
           "409": {
-            "description": "ALREADY_DECIDED",
+            "description": "ALREADY_DECIDED: approved, declined or expired.",
             "content": {
               "application/json": {
                 "schema": {

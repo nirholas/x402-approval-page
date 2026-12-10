@@ -196,7 +196,8 @@ Once decided, there is nothing left to invoice, so the approve route drops to a 
 curl -s -X POST http://localhost:4040/requests/$RID/approve -w " %{http_code}\n" | tail -1
 # 402        ← accepts[0].maxAmountRequired is "100" — $0.0001, the protocol floor
 
-# pay that nominal challenge and the handler explains itself:
+# send a payment for that nominal challenge and the service refuses before settling,
+# so nothing is charged:
 # {"error":"ALREADY_DECIDED","message":"request apr_… is declined"} 409
 ```
 

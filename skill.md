@@ -118,9 +118,11 @@ Response `200`:
 ```
 
 Idempotent: paying twice returns the same grant rather than minting a second one. Every unpaid
-call is answered with the 402 challenge first, even for an id that does not exist — a request that
-is unknown or already decided cannot be invoiced, so it is challenged at a nominal `$0.0001`
-and the handler answers `404 NOT_FOUND` / `409 ALREADY_DECIDED` once that payment settles.
+call is answered with the 402 challenge first, even for an id that does not exist. A request that
+is unknown or already decided cannot be invoiced, so it is challenged at a nominal `$0.0001`.
+Once a call carries an `X-PAYMENT` header, an unknown id is a free `404 NOT_FOUND` and a declined
+or expired request is a free `409 ALREADY_DECIDED`, both answered before anything settles. An
+already approved request still settles at the nominal price and replays its grant.
 
 ### Free routes
 - `POST /requests/:id/decline` `{note?, agentToken?}` — the human declines, or you withdraw your
@@ -172,11 +174,11 @@ drives Phantom or an EVM wallet. Agents use `x402-fetch` or any x402 client.
 
 | HTTP | code | meaning |
 |---|---|---|
-| 400 | `INVALID_AMOUNT` / `AMOUNT_TOO_LARGE` / `REASON_REQUIRED` | malformed request; `AMOUNT_TOO_LARGE` means it exceeds this deployment's `MAX_APPROVAL_USD` |
+| 400 | `INVALID_AMOUNT` / `AMOUNT_TOO_LARGE` / `REASON_REQUIRED` / `INVALID_TTL` | malformed request; `AMOUNT_TOO_LARGE` means it exceeds this deployment's `MAX_APPROVAL_USD` |
 | 402 | (x402) | payment required — pay and retry |
 | 403 | `BAD_AGENT_TOKEN` | the `agentToken` does not match this request |
-| 404 | `NOT_FOUND` | unknown request id |
-| 409 | `ALREADY_DECIDED` | already approved, declined, or expired |
+| 404 | `NOT_FOUND` | unknown request id. On a paid route this is answered before the payment settles |
+| 409 | `ALREADY_DECIDED` | already declined or expired (on `/approve` and `/decline`, also already approved). On a paid route this is answered before the payment settles |
 | 500 | `INTERNAL` | unexpected error |
 
 Machine-readable manifest: [`/.well-known/x402`]({BASE_URL}/.well-known/x402)

@@ -1,180 +1,146 @@
 # x402-approval-page
 
-> Human-in-the-loop checkout: agent requests approval above its cap, human pays via the drop-in modal, agent fetches the signed outcome.
-
-![License](https://img.shields.io/badge/license-Apache--2.0-blue) ![x402](https://img.shields.io/badge/payments-x402-0052ff) ![USDC](https://img.shields.io/badge/asset-USDC-2775CA) ![Rails](https://img.shields.io/badge/rails-Base%20%2B%20Solana-9945FF)
-
-**Pay in USDC on Base or Solana — your client picks the rail.**
-
-An agent hits its spending cap. Instead of giving up or finding a way around it, it opens an
-approval request here and sends a person a link. The human sees exactly what is being asked, for
-how much, and why — then pays it with their own wallet. **That payment is the approval.** The
-agent polls, gets back a signed grant tied to an on-chain transaction, and proceeds.
-
-## Why x402 for this
-
-Every other approval flow leaves two things to reconcile: a decision, and money that may or may
-not have moved. Approve-then-charge means chasing a payment that failed after the fact;
-charge-then-approve means holding funds you might have to return. x402 collapses both into one
-event — the human signs a USDC payment for exactly the amount under discussion, it settles, and
-the same response hands back the grant. There is no "approved but unfunded" state because there
-is no moment between the two.
-
-It also means the approval page needs no accounts, no card on file, and no merchant integration.
-A link, a wallet, and a 402.
+x402-approval-page is a TypeScript Express service for human-in-the-loop approvals: an AI agent that hit its spending cap opens an approval request, a person pays the request's own amount in USDC over x402 on Base or Solana, and that payment is the approval. The agent then polls for a signed grant for $0.001. It is a self-hosted reference service, not a hosted product, and it keeps its requests in memory unless you set `DATA_FILE`.
 
 ## Quickstart
+
+Requires Node 22.20 or newer (or 24.5+).
 
 ```bash
 git clone https://github.com/nirholas/x402-approval-page
 cd x402-approval-page && npm install
-npm run dev                                          # on :4040, both rails live
-
-# the agent half: opens a request, prints the link, polls until you decide
-# (Base Sepolia USDC faucet: https://faucet.circle.com)
-PRIVATE_KEY=0xAgentWallet npm run client
+cp .env.example .env
+npm run dev                     # http://localhost:4040
 ```
 
-### Run the demo
-
-Open **http://localhost:4040/** and play both sides. Fill in the form as the agent — amount,
-merchant, what it wants, and why it can't decide alone — then follow the link and be the human.
-Connect Phantom to approve on Solana or an EVM wallet to approve on Base; the same 402 serves
-both.
-
-## API
-
-| Route | Price | What you get back |
-|---|---|---|
-| `POST /requests` | free | The approval link, the poll URL, and a one-time `agentToken`. |
-| `GET /requests/:id` | **$0.001** | Signed outcome: `pending`, `approved` (with grant token + on-chain receipt), `declined` (with the human's note), or `expired`. |
-| `POST /requests/:id/approve` | **the amount itself** | The human's route. Priced dynamically at the request's own `amountUsd`, so the 402 challenge is the invoice. Returns the signed grant. |
-| `POST /requests/:id/decline` | free | Decline with a note, or withdraw your own request with the `agentToken`. |
-| `GET /a/:id` | free | The page a human opens. |
-| `GET /requests` · `POST /verify` · `GET /health` | free | Recent requests, signature verification, liveness. |
-
-Every paid call returns its artifact in the same response — the poll returns the snapshot as of
-that instant, the approval returns the grant. Nothing is delivered later.
-
-Full reference: [docs/api.md](docs/api.md) · [openapi.json](openapi.json)
-
-## The dynamic price
-
-The approve route has no fixed price. It is worth exactly what the agent asked a human to
-authorize:
+Open a request as the agent (free, no wallet):
 
 ```bash
-curl -s -X POST http://localhost:4040/requests/apr_…/approve | jq '.accepts[] | {network, maxAmountRequired}'
-# { "network": "base-sepolia", "maxAmountRequired": "50000" }   ← $0.05, the request's own amount
-# { "network": "solana",       "maxAmountRequired": "50000" }
+curl -s -X POST http://localhost:4040/requests -H 'content-type: application/json' \
+  -d '{"agent":"research-bot","merchant":"Acme Data","amountUsd":0.05,"reason":"Above my 0.01 USD per-call cap"}' | jq '{requestId, decision, links, agentToken}'
 ```
 
-Paying it is idempotent — twice returns the same grant, not a second charge. The challenge comes
-before the lookup, so an unpaid call always gets a 402 with both rails, even for an id that does
-not exist. A request that is unknown or already decided cannot be invoiced, so it is challenged at
-a nominal **$0.0001**, a hundredth of a cent, and the handler answers `404` / `409` once that
-settles, rather than pretending the route is free.
-
-## The flow
-
-```
-agent hits its cap
-  → POST /requests                      (free)    → approvalUrl + pollUrl
-  → sends approvalUrl to a human
-  → GET /requests/:id                   ($0.001)  → "pending"
-  … human opens the page, pays through the modal …
-  → GET /requests/:id                   ($0.001)  → "approved" + grantToken + receipt
-  → makes the purchase it was asking about
+```json
+{ "requestId": "apr_...", "decision": "pending",
+  "links": { "approvalUrl": "http://localhost:4040/a/apr_...", "pollUrl": "http://localhost:4040/requests/apr_...", "payUrl": "http://localhost:4040/requests/apr_.../approve" },
+  "agentToken": "agt_..." }
 ```
 
-The grant is the artifact: signed, timestamped, and tied to a transaction hash — evidence that a
-*person*, not the agent, decided to spend this money on this specific thing.
+Send `approvalUrl` to a person. Read the invoice the approval is priced at, no wallet needed:
 
-## How x402 works
+```bash
+curl -s -X POST http://localhost:4040/requests/apr_.../approve | jq '.accepts[] | {network, maxAmountRequired}'
+```
 
-1. Call a paid route → `402 Payment Required` with an `accepts` array listing **both rails**:
-   USDC on Base (EVM, EIP-3009) and USDC on Solana (SPL `transferChecked`).
-2. Whoever is paying picks whichever entry their wallet supports and signs it.
-3. Retry with the base64 `X-PAYMENT` header; the matching facilitator verifies and settles on-chain.
-4. `200` — artifact in the body, settlement receipt (`{rail, network, transaction, payer}`) in `X-PAYMENT-RESPONSE`.
+```json
+{ "network": "base-sepolia", "maxAmountRequired": "50000" }
+{ "network": "solana",       "maxAmountRequired": "50000" }
+```
 
-| rail | network (default) | mainnet | payTo | facilitator |
-|---|---|---|---|---|
-| EVM | `base-sepolia` | `NETWORK=base` | `PAY_TO_ADDRESS` | `FACILITATOR_URL` (default `https://x402.org/facilitator`) |
-| Solana | `solana` | `SOLANA_NETWORK=devnet` for testing | `SOLANA_PAY_TO_ADDRESS` | `SOLANA_FACILITATOR_URL` (default `https://facilitator.payai.network`) |
+To play both sides in a browser, open http://localhost:4040/. To run the agent half with a real (throwaway) Base Sepolia key funded from [faucet.circle.com](https://faucet.circle.com): `PRIVATE_KEY=0x... npm run client`.
 
-Both rails ship with the suite's public receive addresses pre-filled in `.env.example`, so
-`npm run dev` works with zero configuration. A rail with an invalid address is simply omitted
-from `accepts` — the service still runs on the other.
+## Routes
 
-## Human checkout
+| Route | Price | Returns |
+| --- | --- | --- |
+| `POST /requests` | free | The request, `approvalUrl`, `pollUrl`, `payUrl` and a one-time `agentToken`. Body: `amountUsd`, `reason` (both required), `agent`, `merchant`, `resource`, `description`, `expiresInSeconds` |
+| `GET /requests/:id` | $0.001 | The agent's poll: a signed outcome (`pending`, `approved` with `grantToken` and receipt, `declined` with the note, or `expired`) |
+| `POST /requests/:id/approve` | the request's `amountUsd` | The human's payment. Paying it approves the request and returns the signed grant |
+| `POST /requests/:id/decline` | free | Decline with a `note`. Sending the request's `agentToken` withdraws your own request |
+| `GET /a/:id` | free | The server-rendered page a person opens to approve or decline |
+| `GET /requests`, `POST /verify`, `GET /health`, `GET /skill.md`, `GET /.well-known/x402` | free | Recent requests (without tokens), signature check, liveness, agent instructions, price sheet |
 
-The approval page is **server-rendered** rather than a static file, because the point is that
-the person sees *this* request — who is asking, for what, how much, and why the agent couldn't
-decide alone — before any wallet appears.
+Full reference: [docs/api.md](docs/api.md) and [openapi.json](openapi.json).
 
-The pay button is [`@three-ws/x402-payment-modal`](https://www.npmjs.com/package/@three-ws/x402-payment-modal),
-loaded from the CDN and pointed at the request's own paid route. It reads the dual-rail 402 and
-drives Phantom for Solana or an EVM wallet for Base.
+## How an approval works
 
-Two of its features matter more here than anywhere else in the suite. **SIWX re-entry** means
-someone who approves several of these a day signs in once instead of every single time. Its
-**client-side spending caps** give the human the same kind of guardrail the agent has — useful
-when the thing you are approving was itself generated by software. The modal is a proprietary
-npm package by the same author, referenced via CDN and npm only, never vendored, so this repo
-stays Apache-2.0.
+1. The agent calls `POST /requests` and sends the person `links.approvalUrl`.
+2. The person opens the page, sees who is asking, what for, how much and why the agent could not decide alone, and pays through the checkout modal (Phantom on Solana, an EVM wallet on Base). The page needs the modal package from a CDN.
+3. The facilitator verifies and settles the payment, the request becomes `approved`, and the response carries the signed grant. The receipt is in `X-PAYMENT-RESPONSE`.
+4. The agent polls `GET /requests/:id` ($0.001 a look) and gets `approved` with the `grantToken` and the receipt. Paying the approve route twice returns the same grant, not a second grant.
 
-The Solana lane needs two small server endpoints (`POST /api/x402-checkout`) because Phantom
-signs serialized transactions rather than typed data; they are mounted from the package's
-Express adapter, and only if the optional packages are installed. The EVM lane needs nothing
-server-side. Verification and settlement never go through that package — both rails are verified
-and settled through an x402 facilitator.
+A request nobody touches becomes `expired` at its deadline (default 3600 seconds, at most 86400) and can no longer be approved.
 
-## Real backend / API keys
+What the payment is: the amount settles to the service's own pay-to address (`PAY_TO_ADDRESS` or `SOLANA_PAY_TO_ADDRESS`). It is not forwarded to the merchant, and nothing here checks the `grantToken` on the merchant's side. The grant is a signed record that a payer approved this request, and what a merchant does with it is up to you.
 
-Fully self-contained: no third-party APIs, no paid keys, nothing fixture-labeled. Requests live
-in memory by design — an approval that outlives a restart is usually one nobody should honour —
-and `DATA_FILE` persists them if you disagree. Three envs matter:
+## Payment behaviour
 
-- `SIGNING_SECRET` — the HMAC key behind every grant and outcome. Unset falls back to an insecure
-  dev default; set it before anyone relies on a grant as proof.
-- `MAX_APPROVAL_USD` (default 100) — the hard ceiling on what any single request may ask a human
-  to authorize. This is the last line of defence against a compromised or confused agent.
-- `SOLANA_RPC_URL` — used by the browser checkout endpoints. The public endpoint is heavily rate
-  limited.
+1. A paid route with no `X-PAYMENT` header answers 402 with one `accepts` entry per enabled rail, even for an id that does not exist. An unknown, declined or expired request has no invoice, so it is challenged at a nominal $0.0001.
+2. With a header that matches a rail, the service first refuses what can never succeed: an unknown id is a 404 `NOT_FOUND`, and approving a declined or expired request is a 409 `ALREADY_DECIDED`. Nothing is settled.
+3. Otherwise the rail's facilitator verifies and settles, and the 200 body carries the answer with the receipt in `X-PAYMENT-RESPONSE`. An already approved request replays its grant for the nominal price.
 
-**Approval links are unguessable but unauthenticated**: anyone holding one can approve or
-decline. That is deliberate — it is a payment link, and the payment is the approval. Treat it
-like an invoice.
+| Rail | Default network | Variables | Facilitator default |
+| --- | --- | --- | --- |
+| EVM | `base-sepolia` (`NETWORK=base` for mainnet) | `PAY_TO_ADDRESS` | `FACILITATOR_URL`, `https://x402.org/facilitator` |
+| Solana | `solana` mainnet (`SOLANA_NETWORK=devnet` for devnet) | `SOLANA_PAY_TO_ADDRESS`, `SOLANA_FEE_PAYER` | `SOLANA_FACILITATOR_URL`, `https://facilitator.payai.network` |
+
+Both pay-to addresses default to the public receive addresses of the x402 suite, so payments go to the suite's wallets until you set your own. Three defaults to know before you leave the demo setup (facilitator `/supported` lists checked on 2026-12-10, re-check with `curl <facilitator>/supported`):
+
+- The default EVM facilitator lists test networks only. For `NETWORK=base` set `FACILITATOR_URL=https://facilitator.payai.network`, which lists `base` and `solana`.
+- `SOLANA_FEE_PAYER` defaults to the PayAI devnet sponsor (`2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4`) while the Solana rail defaults to mainnet. For `solana` set it to `CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww`.
+- A rail whose pay-to address is missing or malformed is dropped from the 402 with a warning, and the other keeps working.
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `4040` | HTTP port |
+| `MAX_APPROVAL_USD` | `100` | Ceiling on what one request may ask a person to authorize. An unparseable value keeps the default |
+| `DEFAULT_TTL_SECONDS` | `3600` | How long a request stays open when the agent does not say (max 86400) |
+| `SIGNING_SECRET` | public dev default | HMAC key behind every grant and outcome. Unset or empty uses the default, so set your own before anyone relies on a grant |
+| `DATA_FILE` | unset | Path to persist requests as JSON. Unset keeps them in memory only |
+| `SOLANA_RPC_URL`, `SOLANA_DEVNET_RPC_URL` | public RPC endpoints | Used by the browser checkout endpoint `POST /api/x402-checkout` |
+
+Copy `.env.example` to `.env` for the full list.
+
+## Trust model
+
+- Approval links are unauthenticated: anyone holding a request id can open the page, approve or decline. The id is random, but `GET /requests` lists recent ids for free (without `agentToken` or `grantToken`), so treat ids as public. Expose that route only if you are fine with it.
+- Anyone can pay `GET /requests/:id` and read the `grantToken`. The poll does not check the `agentToken`.
+- Signatures are HMAC-SHA256 under `SIGNING_SECRET`. Only this server, or someone holding the secret, can check one, which `POST /verify` does for you.
+- The checkout modal is the proprietary npm package `@three-ws/x402-payment-modal` by the same author, loaded from a CDN and never vendored. Verification and settlement go through an x402 facilitator, not through that package.
 
 ## For AI agents
 
-- [`skill.md`](skill.md) — agent-facing capability sheet, served at `GET /skill.md`.
-- `GET /.well-known/x402` — machine-readable manifest ([source](public/.well-known/x402)) listing
-  both networks per resource and marking the approve route's price as dynamic, in the format
-  indexed by [x402scan.com](https://x402scan.com), the x402 Bazaar, and [agentic.market](https://agentic.market).
-- MCP: [`examples/mcp-tool.md`](examples/mcp-tool.md) exposes `request_approval` and
-  `check_approval` to Claude with a `claude_desktop_config.json` example.
-- Guide: [docs/agents.md](docs/agents.md) — including how to write a `reason` a human can act on.
+[skill.md](skill.md) holds agent-readable instructions, `GET /.well-known/x402` is the machine-readable price sheet with input and output schemas, [examples/mcp-tool.md](examples/mcp-tool.md) shows `request_approval` and `check_approval` as MCP tools, and [docs/agents.md](docs/agents.md) covers discovery, payment and how to write a `reason` a person can act on. Site: https://nirholas.github.io/x402-approval-page/ . Part of the [x402 Suite](https://github.com/nirholas/x402-suite).
 
-Pairs with [x402-agent-wallet](https://github.com/nirholas/x402-agent-wallet) (policy checks that
-tell an agent *when* it needs approval), [x402-mcp-commerce](https://github.com/nirholas/x402-mcp-commerce)
-(whose cap errors point here), and [x402-agent-sandbox](https://github.com/nirholas/x402-agent-sandbox)
-(rehearse the whole escalation for fractions of a cent).
+## FAQ
 
-## Docs
+### What is x402-approval-page?
 
-Site: **https://nirholas.github.io/x402-approval-page/** — [tutorial](docs/tutorial.md) · [API](docs/api.md) · [agents](docs/agents.md) · [curl walkthrough](examples/curl.md)
+A small Express service that turns "the agent needs a human to say yes" into one x402 payment. The agent opens a request, a person pays its amount, and the same response returns a signed grant, so there is no separate approved-but-unpaid state.
 
-Part of the [x402 Suite](https://github.com/nirholas/x402-suite).
+### Who pays, and where does the money go?
 
-## Support
+Whoever opens the approval link pays, in USDC on Base or Solana. It settles to the pay-to address the operator configured (`PAY_TO_ADDRESS` or `SOLANA_PAY_TO_ADDRESS`), not to the merchant named in the request.
 
-Questions, bugs, integration help: **nichxbt@gmail.com**
+### What does the agent get back?
 
-## License
+A signed JSON grant with the request id, amount, merchant, a `grantToken`, the approval time and the settlement receipt. The agent reads it from its $0.001 poll or from the approve response.
 
-[Apache-2.0](LICENSE)
+### What happens if nobody approves?
+
+The request expires at its deadline. After that it can no longer be approved, and an approve call with a payment attached is refused with a 409 before anything is charged.
+
+### Can the agent cancel its own request?
+
+Yes. `POST /requests/:id/decline` with the `agentToken` returned at creation withdraws it. Without a token, anyone holding the id can decline, and it is always free. A wrong `agentToken` is a 403.
+
+### Am I charged for approving a request that does not exist or is already declined?
+
+No, when the call carries a payment header it is refused with a 404 or 409 before settlement. A request that was already approved is the exception: paying it again returns the same grant for $0.0001.
+
+### How big can an approval be?
+
+From $0.0001 (the x402 floor) up to `MAX_APPROVAL_USD`, default $100. Amounts outside that are a 400 `INVALID_AMOUNT` or `AMOUNT_TOO_LARGE`, and a negative `expiresInSeconds` is a 400 `INVALID_TTL`.
+
+### Can anyone verify a grant?
+
+Only through this server's `POST /verify`, or with the `SIGNING_SECRET`. The signature is an HMAC, not a public-key signature, so a merchant cannot check a grant offline without the secret.
+
+### Is it ready for production?
+
+It is a reference service. Set your own pay-to addresses and `SIGNING_SECRET`, pick a facilitator that lists your network, set `SOLANA_FEE_PAYER` for the mainnet Solana rail, set `DATA_FILE` if approvals must survive a restart, and decide whether `GET /requests` should be public.
 
 ## Star History
 

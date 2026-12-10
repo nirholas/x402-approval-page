@@ -1,20 +1,20 @@
 # x402-approval-page
 
-> Human-in-the-loop checkout: agent requests approval above its cap, human pays via the drop-in modal, agent fetches the signed outcome
+> x402-approval-page is a TypeScript Express service for human-in-the-loop approvals: an AI agent that hit its spending cap opens a request, a person pays the request's own amount in USDC over x402 on Base or Solana, and that payment is the approval.
 
-x402-approval-page is an open-source repository by nirholas, part of the three.ws ecosystem.
+The agent polls for the outcome at $0.001 and receives a signed grant. The payment settles to the operator's pay-to address, not to the merchant. Signatures are HMAC-SHA256 under the operator's SIGNING_SECRET, so only this server can verify them. Approval links are unauthenticated, and GET /requests lists recent ids for free. Unknown, declined and expired requests are refused before a payment settles. Apache-2.0.
 
 ## Docs
 
 - [README](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md): install, usage and reference
-- [Why x402 for this](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#why-x402-for-this)
 - [Quickstart](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#quickstart)
-- [API](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#api)
-- [The dynamic price](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#the-dynamic-price)
-- [The flow](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#the-flow)
-- [How x402 works](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#how-x402-works)
-- [Human checkout](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#human-checkout)
-- [Real backend / API keys](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#real-backend-api-keys)
+- [Routes](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#routes)
+- [How an approval works](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#how-an-approval-works)
+- [Payment behaviour](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#payment-behaviour)
+- [Configuration](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#configuration)
+- [Trust model](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#trust-model)
+- [For AI agents](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#for-ai-agents)
+- [FAQ](https://github.com/nirholas/x402-approval-page/blob/HEAD/README.md#faq)
 - [AGENTS.md](https://github.com/nirholas/x402-approval-page/blob/HEAD/AGENTS.md): guidance for coding agents
 - [Full text for LLMs](https://github.com/nirholas/x402-approval-page/blob/HEAD/llms-full.txt): the README inlined
 

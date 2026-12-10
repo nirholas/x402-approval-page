@@ -174,7 +174,8 @@ should always show its payment requirements first:
 curl -s -X POST http://localhost:4040/requests/$RID/approve | jq '.accepts[0].maxAmountRequired'
 # "100"      ← $0.0001 in atomic USDC units, not the original amount
 
-# pay that nominal challenge and the handler tells you why it went nowhere:
+# send a payment for that nominal challenge and the service refuses before settling,
+# so nothing is charged:
 # {"error":"ALREADY_DECIDED","message":"request apr_… is declined"} 409
 ```
 
@@ -191,5 +192,5 @@ curl -s -X POST http://localhost:4040/requests/$RID/approve | jq '.accepts[0].ma
   and an approval page asking someone for a large number.
 - Requests live in memory by default — an approval that outlives a restart is usually one nobody
   should honour. Set `DATA_FILE` if you genuinely need them to persist.
-- Approval links are unguessable but unauthenticated: anyone holding one can approve or decline.
+- Approval links are unauthenticated: anyone holding one can approve or decline, and `GET /requests` lists recent ids for free.
   Treat them like a payment link, because that is what they are.

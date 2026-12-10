@@ -115,8 +115,8 @@ On approval, the **grant** — and it is worth being precise about what it prove
 
 Signed, timestamped, and tied to an on-chain transaction — evidence that a *person*, not you,
 decided to spend this money on this specific thing. Keep it. Anyone can check it against the
-service's `SIGNING_SECRET` through the free `POST /verify`, without holding the secret
-themselves.
+service's `SIGNING_SECRET` through the free `POST /verify`. The signature is an HMAC, so only the
+issuing server, or someone it shared `SIGNING_SECRET` with, can check it.
 
 On decline, `note` may carry what the human said. Read it: "book the 2-person table instead" is
 an instruction, not just a refusal. Do not re-open an identical request after a decline.
@@ -141,12 +141,13 @@ The approve route's price is **dynamic**: `maxAmountRequired` is the request's o
 in atomic units, so the challenge is the invoice. Challenge first, validate second — an unpaid
 call always gets a 402 with both rails, even for an id that does not exist, so you can inspect the
 payment requirements before you commit to anything. An unknown or already-decided request has no
-invoice to quote and is challenged at a nominal `$0.0001`; pay that and the handler answers
-`404` / `409`, or replays the existing grant.
+invoice to quote and is challenged at a nominal `$0.0001`. Once your call carries an `X-PAYMENT`
+header, an unknown id is a free `404` and a declined or expired request a free `409`, both answered
+before anything settles. An already approved request settles at the nominal price and replays its grant.
 
 ## A note on the links
 
-Approval links are unguessable but unauthenticated: anyone holding one can approve or decline.
+Approval links are unauthenticated: anyone holding one can approve or decline. The id is random, but `GET /requests` lists recent ids for free, so treat the id as public.
 That is deliberate — it is a payment link, and the payment is the approval. Don't post them
 anywhere you wouldn't post an invoice.
 

@@ -3,8 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>x402-approval-page — human-in-the-loop checkout for agents</title>
-<meta name="description" content="When an agent hits its spending cap it opens an approval request; a human pays through a drop-in modal — that payment is the approval — and the agent fetches a signed grant.">
+<title>x402-approval-page: human approval checkout for AI agents, where the human's x402 payment is the approval</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="favicon.svg">
+<link rel="canonical" href="https://nirholas.github.io/x402-approval-page/">
+<meta name="description" content="x402-approval-page is a TypeScript Express service where an AI agent that hit its spending cap opens an approval request, a person pays the request's amount in USDC over x402 (Base or Solana), and the payment is the approval. The agent polls for a signed grant at $0.001.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="x402-approval-page">
+<meta property="og:title" content="x402-approval-page: human approval checkout for AI agents, where the human's x402 payment is the approval">
+<meta property="og:description" content="x402-approval-page is a TypeScript Express service where an AI agent that hit its spending cap opens an approval request, a person pays the request's amount in USDC over x402 (Base or Solana), and the payment is the approval. The agent polls for a signed grant at $0.001.">
+<meta property="og:url" content="https://nirholas.github.io/x402-approval-page/">
+<meta property="og:image" content="https://nirholas.github.io/x402-approval-page/og.svg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="x402-approval-page: human approval checkout for AI agents, where the human's x402 payment is the approval">
+<meta name="twitter:description" content="x402-approval-page is a TypeScript Express service where an AI agent that hit its spending cap opens an approval request, a person pays the request's amount in USDC over x402 (Base or Solana), and the payment is the approval. The agent polls for a signed grant at $0.001.">
+<meta name="twitter:image" content="https://nirholas.github.io/x402-approval-page/og.svg">
+<link rel="alternate" type="text/plain" href="llms.txt" title="For language models">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"x402-approval-page","description":"x402-approval-page is a TypeScript Express service where an AI agent that hit its spending cap opens an approval request, a person pays the request's amount in USDC over x402 (Base or Solana), and the payment is the approval. The agent polls for a signed grant at $0.001.","url":"https://nirholas.github.io/x402-approval-page/","codeRepository":"https://github.com/nirholas/x402-approval-page","programmingLanguage":"TypeScript","runtimePlatform":"Node.js","license":"https://www.apache.org/licenses/LICENSE-2.0","author":{"@type":"Person","name":"nirholas","url":"https://github.com/nirholas"},"keywords":"x402, HTTP 402, human in the loop, agent approval, spending cap, AI agents, agentic commerce, USDC, Base, Solana, signed grant"}</script>
+<link rel="alternate" type="text/plain" href="llms.txt" title="For language models">
 <style>
   :root {
     --accent: #0052ff;
@@ -112,7 +128,7 @@ PRIVATE_KEY=0xAgentWallet npx tsx examples/agent-client.ts</pre>
   <section>
     <h2>Why the payment is the approval</h2>
     <p>A separate <em>approved</em> flag leaves two things to reconcile: a decision, and money that may or may not have moved. Here there is one event. The human's payment settles on-chain and the same response hands back a signed grant — decision, amount, merchant, timestamp, transaction hash — that the agent can present as proof that a <em>person</em> authorized this specific purchase for this specific amount.</p>
-    <p>That is also why the approve route has no fixed price. It is priced dynamically at the request's own <code>amountUsd</code>, so the 402 challenge <em>is</em> the invoice. Ask for $0.05 and the challenge says <code>maxAmountRequired: "50000"</code>. A request that is already decided or expired has no price at all and answers <code>409</code> rather than taking money for nothing.</p>
+    <p>That is also why the approve route has no fixed price. It is priced dynamically at the request's own <code>amountUsd</code>, so the 402 challenge <em>is</em> the invoice. Ask for $0.05 and the challenge says <code>maxAmountRequired: "50000"</code>. A request that is unknown, declined or expired has no price: an unpaid call is challenged at a nominal <code>$0.0001</code>, and a call that carries a payment is refused with <code>404</code> or <code>409</code> before anything settles, so the service never takes money for nothing.</p>
   </section>
 
   <section>
