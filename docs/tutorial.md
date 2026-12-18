@@ -42,8 +42,9 @@ npm run dev
 
 ```
 x402-approval-page listening on :4040
-  rail evm     base-sepolia   USDC → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402  (facilitator https://x402.org/facilitator)
-  rail solana  solana         USDC → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW  (facilitator https://facilitator.payai.network)
+  rail evm     eip155:84532                             USDC → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402
+  rail solana  solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1  USDC → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW
+  facilitator  https://x402.org/facilitator (both rails)
   paid routes:
     GET  /requests/:id          $0.001   signed approval outcome
     POST /requests/:id/approve  the request's own amount   the human's payment = the approval
@@ -82,20 +83,22 @@ The agent's poll costs a flat $0.001:
 
 ```bash
 RID=apr_…
-curl -s http://localhost:4040/requests/$RID | jq '.accepts[] | {network, maxAmountRequired}'
-# { "network": "base-sepolia", "maxAmountRequired": "1000" }
-# { "network": "solana",       "maxAmountRequired": "1000" }
+curl -s http://localhost:4040/requests/$RID | jq '.accepts[] | {network, amount}'
+# { "network": "eip155:84532",                          "amount": "1000" }
+# { "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "1000" }
 ```
 
 The human's approval costs the amount under discussion — the challenge *is* the invoice:
 
 ```bash
-curl -s -X POST http://localhost:4040/requests/$RID/approve | jq '.accepts[] | {network, maxAmountRequired}'
-# { "network": "base-sepolia", "maxAmountRequired": "50000" }   ← $0.05
-# { "network": "solana",       "maxAmountRequired": "50000" }
+curl -s -X POST http://localhost:4040/requests/$RID/approve | jq '.accepts[] | {network, amount}'
+# { "network": "eip155:84532",                          "amount": "50000" }   ← $0.05
+# { "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "50000" }
 ```
 
-Both list two rails. Whoever is paying picks whichever their wallet supports.
+Both list two rails, as CAIP-2 network ids (`eip155:84532` is Base Sepolia, `solana:EtWT…` is
+Solana Devnet). The same challenge is in the base64 `PAYMENT-REQUIRED` header, which is what x402
+v2 clients read. Whoever is paying picks whichever their wallet supports.
 
 ## 7. Run the agent for real
 
@@ -115,7 +118,7 @@ poll #3  ($0.001)  →  approved
 
 ✓ A human authorized this. The grant is the proof:
    grantToken:     grt_…
-   they paid:      $0.05 on base-sepolia
+   they paid:      $0.05 on eip155:84532
    transaction:    0x…
 ```
 
@@ -134,7 +137,7 @@ sensible interval — every look costs a tenth of a cent.
     "resource": "POST https://tablebook.example.com/book",
     "approvedAt": "2026-08-07T12:03:11.000Z",
     "grantToken": "grt_…",
-    "paymentReceipt": { "success": true, "rail": "evm", "network": "base-sepolia", "transaction": "0x…", "payer": "0x…" }
+    "paymentReceipt": { "success": true, "rail": "evm", "network": "eip155:84532", "transaction": "0x…", "payer": "0x…" }
   },
   "signature": "…", "algorithm": "HMAC-SHA256", "canonicalization": "sorted-keys-json"
 }
@@ -171,19 +174,20 @@ Once decided, there is nothing left to invoice, so the approve route drops to a 
 should always show its payment requirements first:
 
 ```bash
-curl -s -X POST http://localhost:4040/requests/$RID/approve | jq '.accepts[0].maxAmountRequired'
+curl -s -X POST http://localhost:4040/requests/$RID/approve | jq '.accepts[0].amount'
 # "100"      ← $0.0001 in atomic USDC units, not the original amount
 
-# send a payment for that nominal challenge and the service refuses before settling,
+# send a payment for that nominal challenge and the service refuses before verifying,
 # so nothing is charged:
 # {"error":"ALREADY_DECIDED","message":"request apr_… is declined"} 409
 ```
 
 ## 10. Going to production
 
-- **EVM**: `NETWORK=base` and a `FACILITATOR_URL` that settles Base mainnet (the x402.org
-  reference facilitator is testnet-only) — e.g. `https://facilitator.payai.network`.
-- **Solana**: already mainnet by default; `SOLANA_NETWORK=devnet` while testing. Set a dedicated
+- **Networks**: `NETWORK=base` moves both rails to mainnet (Solana follows the EVM side unless
+  `SOLANA_NETWORK` is set). One facilitator settles both: it then defaults to
+  `https://facilitator.payai.network`; a custom `FACILITATOR_URL` must list both mainnets in its
+  `/supported` response, or the rail it lacks is left out of the 402. Set a dedicated
   `SOLANA_RPC_URL` — the public endpoint is heavily rate limited and the browser checkout depends
   on it.
 - Set a real `SIGNING_SECRET` before anyone relies on a grant as proof, and both `payTo`

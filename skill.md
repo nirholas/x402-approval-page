@@ -82,7 +82,7 @@ Response `200`:
     "reason": "…",
     "createdAt": "…", "expiresAt": "…", "decidedAt": "…",
     "note": null,
-    "paymentReceipt": { "success": true, "rail": "evm", "network": "base-sepolia", "transaction": "0x…", "payer": "0x…" },
+    "paymentReceipt": { "success": true, "rail": "evm", "network": "eip155:84532", "transaction": "0x…", "payer": "0x…" },
     "grantToken": "grt_…",
     "secondsRemaining": 2841,
     "checkedAt": "…"
@@ -111,7 +111,7 @@ Response `200`:
     "merchant": "Chez x402", "resource": "…", "description": "…",
     "approvedAt": "…", "expiresAt": "…",
     "grantToken": "grt_…",
-    "paymentReceipt": { "success": true, "rail": "solana", "network": "solana", "transaction": "…", "payer": "…" }
+    "paymentReceipt": { "success": true, "rail": "solana", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "transaction": "…", "payer": "…" }
   },
   "signature": "hex…", "algorithm": "HMAC-SHA256", "canonicalization": "sorted-keys-json"
 }
@@ -120,7 +120,7 @@ Response `200`:
 Idempotent: paying twice returns the same grant rather than minting a second one. Every unpaid
 call is answered with the 402 challenge first, even for an id that does not exist. A request that
 is unknown or already decided cannot be invoiced, so it is challenged at a nominal `$0.0001`.
-Once a call carries an `X-PAYMENT` header, an unknown id is a free `404 NOT_FOUND` and a declined
+Once a call carries an `PAYMENT-SIGNATURE` header, an unknown id is a free `404 NOT_FOUND` and a declined
 or expired request is a free `409 ALREADY_DECIDED`, both answered before anything settles. An
 already approved request still settles at the nominal price and replays its grant.
 
@@ -153,22 +153,29 @@ tell you when you need approval) and
 
 ## Payment
 
-x402 protocol (HTTP 402). **Pay in USDC on Base or Solana — your client picks the rail.**
+x402 v2 protocol (HTTP 402). **Pay in USDC on Base or Solana — your client picks the rail.**
 
-Both paid routes answer an unpaid request with one `402` whose `accepts` array lists both rails:
+Both paid routes answer an unpaid request with one `402` whose `accepts` array lists both rails,
+in the base64 `PAYMENT-REQUIRED` header and as the body. Networks are CAIP-2 ids:
 
-| rail | network | asset | payTo | facilitator |
-|---|---|---|---|---|
-| EVM | `base-sepolia` (default) or `base` | USDC | `0x40252CFDF8B20Ed757D61ff157719F33Ec332402` | `https://x402.org/facilitator` |
-| Solana | `solana` (default) or `solana-devnet` | USDC | `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW` | `https://facilitator.payai.network` |
+| rail | network (CAIP-2) | asset | payTo |
+|---|---|---|---|
+| EVM | Base Sepolia `eip155:84532` (default) or Base `eip155:8453` | USDC | `0x40252CFDF8B20Ed757D61ff157719F33Ec332402` |
+| Solana | Solana Devnet `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` (default) or mainnet `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` | USDC | `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW` |
+
+One facilitator settles both rails: `https://x402.org/facilitator` on testnets,
+`https://facilitator.payai.network` on mainnet (override: `FACILITATOR_URL`). Solana follows the
+EVM side (Devnet with Base Sepolia, mainnet with Base).
 
 Flow: call the route → receive `402` with `accepts` → pick the entry your wallet supports → sign
 the USDC payment (EIP-3009 authorization on EVM, SPL `transferChecked` on Solana) → retry with
-the base64 `X-PAYMENT` header. The artifact comes back in the `200` body and the settlement
-receipt in `X-PAYMENT-RESPONSE`.
+the base64 `PAYMENT-SIGNATURE` header. The artifact comes back in the `200` body and the settlement
+receipt (`success`, `transaction`, `network`, `payer`) in `PAYMENT-RESPONSE`. The poll is settled
+only if it answered below 400; the approval is settled before it is recorded (paying is the
+approval).
 
 Humans use `@three-ws/x402-payment-modal` in the browser, which reads the same challenge and
-drives Phantom or an EVM wallet. Agents use `x402-fetch` or any x402 client.
+drives Phantom or an EVM wallet. Agents use `@x402/fetch` or any x402 v2 client.
 
 ## Error codes
 

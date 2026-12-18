@@ -1,25 +1,23 @@
 {
-  "x402Version": 1,
+  "x402Version": 2,
   "name": "x402-approval-page",
   "description": "Human-in-the-loop checkout: agent requests approval above its cap, human pays via the drop-in modal, agent fetches the signed outcome",
   "paymentRails": "Pay in USDC on Base or Solana — your client picks the rail.",
   "contact": "nichxbt@gmail.com",
   "accepts": [
-    { "network": "base-sepolia", "asset": "USDC", "assetAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402" },
-    { "network": "base", "asset": "USDC", "assetAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402" },
-    { "network": "solana", "asset": "USDC", "assetAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW" }
+    { "network": "eip155:84532", "asset": "USDC", "assetAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402" },
+    { "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "asset": "USDC", "assetAddress": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW" }
   ],
   "resources": [
     {
       "resource": "GET /requests/{id}",
       "description": "The agent's poll. Buys the current signed approval outcome: pending, approved (with the grant token and the human's on-chain payment receipt), declined (with their note), or expired. A snapshot, returned in-response — never a promise of something later.",
       "price": "$0.001",
-      "networks": ["base-sepolia", "base", "solana"],
+      "networks": ["eip155:84532", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],
       "asset": "USDC",
       "accepts": [
-        { "network": "base-sepolia", "asset": "USDC", "assetAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402" },
-        { "network": "base", "asset": "USDC", "assetAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402" },
-        { "network": "solana", "asset": "USDC", "assetAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW" }
+        { "network": "eip155:84532", "asset": "USDC", "assetAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402" },
+        { "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "asset": "USDC", "assetAddress": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW" }
       ],
       "outputSchema": {
         "type": "object",
@@ -68,12 +66,11 @@
       "description": "The human's approval. Priced dynamically at the exact amount the agent asked them to authorize, so the 402 challenge is itself the invoice — paying it IS the approval. Returns the signed grant in the same response. A request that is already decided or expired is not payable and answers 409.",
       "price": "the request's own amountUsd",
       "priceIsDynamic": true,
-      "networks": ["base-sepolia", "base", "solana"],
+      "networks": ["eip155:84532", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],
       "asset": "USDC",
       "accepts": [
-        { "network": "base-sepolia", "asset": "USDC", "assetAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402" },
-        { "network": "base", "asset": "USDC", "assetAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402" },
-        { "network": "solana", "asset": "USDC", "assetAddress": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW" }
+        { "network": "eip155:84532", "asset": "USDC", "assetAddress": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402" },
+        { "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "asset": "USDC", "assetAddress": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW" }
       ],
       "outputSchema": {
         "type": "object",

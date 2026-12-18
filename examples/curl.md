@@ -53,9 +53,10 @@ curl -i http://localhost:4040/requests/$RID
 ```
 HTTP/1.1 402 Payment Required
 Content-Type: application/json
+PAYMENT-REQUIRED: eyJ4NDAyVmVyc2lvbiI6Miwi…
 
 {
-  "x402Version": 1,
+  "x402Version": 2,
   "error": "Payment required — pay in USDC on Base or Solana; your client picks the rail.",
   "resource": {
     "url": "http://localhost:4040/requests/apr_af7c54673f48500a11",
@@ -65,32 +66,33 @@ Content-Type: application/json
   "accepts": [
     {
       "scheme": "exact",
-      "network": "base-sepolia",
-      "maxAmountRequired": "1000",          // $0.001 in 6-decimal USDC units
-      "resource": "http://localhost:4040/requests/apr_af7c54673f48500a11",
-      "mimeType": "application/json",
-      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
+      "network": "eip155:84532",
+      "amount": "1000",          // $0.001 in 6-decimal USDC units
       "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
       "maxTimeoutSeconds": 60,
       "extra": { "name": "USDC", "version": "2" }
     },
     {
       "scheme": "exact",
-      "network": "solana",
-      "maxAmountRequired": "1000",
+      "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
       "amount": "1000",
-      "resource": "http://localhost:4040/requests/apr_af7c54673f48500a11",
-      "mimeType": "application/json",
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
       "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
-      "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "maxTimeoutSeconds": 60,
-      "extra": { "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4", "name": "USDC", "decimals": 6 }
+      "extra": { "feePayer": "<the facilitator's fee payer>" }
     }
-  ]
+  ],
+  "extensions": { "bazaar": { "info": { "input": { … }, "output": { … } }, "schema": { … } } }
 }
 ```
 
-Two entries, two rails. Take whichever your wallet can sign — the server settles that one.
+The `PAYMENT-REQUIRED` header is the base64 of the same object. Networks are CAIP-2 ids:
+`eip155:84532` is Base Sepolia and `solana:EtWT…` is Solana Devnet (the defaults; `NETWORK=base`
+moves both to mainnet).
+
+Two entries, two rails. Take whichever your wallet can sign — the server settles that one, and
+only once the poll has answered: a 404 or 409 costs nothing.
 
 ## 3. The human's approval → 402, priced at the amount under discussion
 
@@ -99,19 +101,20 @@ agent asked a human to authorize, so the challenge *is* the invoice.
 
 ```bash
 curl -s -X POST http://localhost:4040/requests/$RID/approve \
-  | jq '.accepts[] | {network, payTo, maxAmountRequired}'
+  | jq '.accepts[] | {network, payTo, amount}'
 ```
 
 ```json
-{ "network": "base-sepolia", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "maxAmountRequired": "50000" }
-{ "network": "solana",       "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "maxAmountRequired": "50000" }
+{ "network": "eip155:84532", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "amount": "50000" }
+{ "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "amount": "50000" }
 ```
 
 `50000` atomic units is $0.05 — the request's own `amountUsd`, not a flat fee.
 
 ## 4. Pay
 
-`X-PAYMENT` is a base64 payment matching **one** `accepts` entry: an EIP-3009
+`PAYMENT-SIGNATURE` is a base64 x402 v2 `PaymentPayload` that echoes **one** `accepts` entry in
+`accepted`, with its payload: an EIP-3009
 `transferWithAuthorization` signature on the Base entry, or a signed SPL `transferChecked`
 transaction on the Solana entry. Signing either by hand is painful.
 
@@ -121,7 +124,7 @@ transaction on the Solana entry. Signing either by hand is painful.
 http://localhost:4040/a/apr_af7c54673f48500a11
 ```
 
-**The agent** uses any x402 client for its polls:
+**The agent** uses any x402 v2 client (`@x402/fetch`) for its polls:
 
 ```bash
 PRIVATE_KEY=0x… BASE_URL=http://localhost:4040 npx tsx examples/agent-client.ts
@@ -130,12 +133,12 @@ PRIVATE_KEY=0x… BASE_URL=http://localhost:4040 npx tsx examples/agent-client.t
 ## 5. Approved → the signed grant, in the same response
 
 ```bash
-curl -i -X POST http://localhost:4040/requests/$RID/approve -H "X-PAYMENT: $PAYMENT_B64"
+curl -i -X POST http://localhost:4040/requests/$RID/approve -H "PAYMENT-SIGNATURE: $PAYMENT_B64"
 ```
 
 ```
 HTTP/1.1 200 OK
-X-PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…
+PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJ0cmFuc2FjdGlvbiI6…
 
 {
   "payload": {
@@ -149,25 +152,31 @@ X-PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…
     "approvedAt": "2026-08-07T12:03:11.000Z",
     "expiresAt": "2026-08-07T12:15:00.000Z",
     "grantToken": "grt_…",
-    "paymentReceipt": { "success": true, "rail": "evm", "network": "base-sepolia", "transaction": "0x…", "payer": "0x…" }
+    "paymentReceipt": { "success": true, "rail": "evm", "network": "eip155:84532", "transaction": "0x…", "payer": "0x…" }
   },
   "signature": "…", "algorithm": "HMAC-SHA256", "canonicalization": "sorted-keys-json"
 }
 ```
 
-Paying twice returns the same grant — it is idempotent, not a second charge.
+The approval settles *before* the grant is minted, so a grant only exists for money that moved
+(if settlement fails you get a 402 and the request stays pending). `PAYMENT-RESPONSE` decodes to
+`{ "success": true, "transaction", "network", "payer" }`; the grant stores the same settlement as
+`paymentReceipt`, with the rail.
+
+Paying twice returns the same grant — the second payment buys the replay at the nominal price;
+no second grant is minted.
 
 ## 6. The agent's next poll sees it
 
 ```bash
-curl -s http://localhost:4040/requests/$RID -H "X-PAYMENT: $POLL_PAYMENT_B64" | jq '.payload | {decision, grantToken, paymentReceipt}'
+curl -s http://localhost:4040/requests/$RID -H "PAYMENT-SIGNATURE: $POLL_PAYMENT_B64" | jq '.payload | {decision, grantToken, paymentReceipt}'
 ```
 
 ```json
 {
   "decision": "approved",
   "grantToken": "grt_…",
-  "paymentReceipt": { "success": true, "rail": "evm", "network": "base-sepolia", "transaction": "0x…", "payer": "0x…" }
+  "paymentReceipt": { "success": true, "rail": "evm", "network": "eip155:84532", "transaction": "0x…", "payer": "0x…" }
 }
 ```
 
@@ -194,9 +203,9 @@ Once decided, there is nothing left to invoice, so the approve route drops to a 
 
 ```bash
 curl -s -X POST http://localhost:4040/requests/$RID/approve -w " %{http_code}\n" | tail -1
-# 402        ← accepts[0].maxAmountRequired is "100" — $0.0001, the protocol floor
+# 402        ← accepts[0].amount is "100" — $0.0001, the protocol floor
 
-# send a payment for that nominal challenge and the service refuses before settling,
+# send a payment for that nominal challenge and the service refuses before verifying,
 # so nothing is charged:
 # {"error":"ALREADY_DECIDED","message":"request apr_… is declined"} 409
 ```

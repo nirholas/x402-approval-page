@@ -15,16 +15,25 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { privateKeyToAccount } from "viem/accounts";
-import { selectPaymentRequirements } from "x402/client";
-import { wrapFetchWithPayment } from "x402-fetch";
+import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
 
 const BASE_URL = process.env.APPROVAL_URL || "http://localhost:4040";
-const account = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
 
-// The 402 offers both rails; pin the EVM one for a viem wallet.
-const payFetch = wrapFetchWithPayment(fetch, account, undefined, (reqs) =>
-  selectPaymentRequirements(reqs, "base-sepolia", "exact"),
+// The 402 offers both rails; registering only the EVM scheme makes the x402 v2
+// client pay the Base entry with a viem wallet.
+const client = new x402Client().register(
+  "eip155:*",
+  new ExactEvmScheme(privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`)),
 );
+// Polls are $0.001: refuse to sign anything above $0.01 before it is signed
+// (v2 receipts carry no amount, so the cap reads the requirement).
+client.onBeforePaymentCreation(async ({ selectedRequirements }) => {
+  if (BigInt(selectedRequirements.amount) > 10_000n) {
+    return { abort: true, reason: "price above the $0.01 per-poll cap" };
+  }
+});
+const payFetch = wrapFetchWithPayment(fetch, client);
 
 const server = new McpServer({ name: "x402-approval-page", version: "0.1.0" });
 

@@ -11,12 +11,13 @@
  * your own wallet, on Base or Solana) or decline. Watch this process pick it up.
  *
  * This service is DUAL-RAIL: every 402 offers USDC on Base *and* USDC on Solana.
- * This example takes the EVM rail (see the Solana note at the bottom of the file).
+ * This example takes the EVM rail with the official x402 v2 client
+ * (`@x402/fetch`); see the Solana note at the bottom of the file.
  */
+import { decodePaymentResponseHeader } from "@x402/core/http";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
+import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { privateKeyToAccount } from "viem/accounts";
-import { selectPaymentRequirements } from "x402/client";
-import type { PaymentRequirements } from "x402/types";
-import { wrapFetchWithPayment } from "x402-fetch";
 
 const BASE_URL = process.env.BASE_URL || "http://localhost:4040";
 const pk = process.env.PRIVATE_KEY;
@@ -27,18 +28,22 @@ if (!pk) {
 
 const account = privateKeyToAccount(pk as `0x${string}`);
 
-// The 402 lists both rails. A viem wallet can only sign the EVM one, so pin the
-// selector to the EVM network instead of letting the default picker choose.
-const EVM_NETWORK = (process.env.NETWORK || "base-sepolia") as "base" | "base-sepolia";
-const payFetch = wrapFetchWithPayment(fetch, account, undefined, (reqs: PaymentRequirements[]) =>
-  selectPaymentRequirements(reqs, EVM_NETWORK, "exact"),
-);
+// The 402 lists both rails. A viem wallet can only sign the EVM one, so only
+// the EVM scheme is registered and the client picks the Base entry.
+const client = new x402Client().register("eip155:*", new ExactEvmScheme(account));
+// The poll is $0.001; refuse to sign anything above $0.01 (10000 atomic units).
+client.onBeforePaymentCreation(async ({ selectedRequirements }) => {
+  if (BigInt(selectedRequirements.amount) > 10_000n) {
+    return { abort: true, reason: `poll priced at ${selectedRequirements.amount}, above the $0.01 cap` };
+  }
+});
+const payFetch = wrapFetchWithPayment(fetch, client);
 
 function receipt(res: Response): string {
-  const h = res.headers.get("x-payment-response");
-  if (!h) return "(no X-PAYMENT-RESPONSE header)";
+  const h = res.headers.get("PAYMENT-RESPONSE");
+  if (!h) return "(no PAYMENT-RESPONSE header)";
   try {
-    return JSON.stringify(JSON.parse(Buffer.from(h, "base64").toString("utf8")));
+    return JSON.stringify(decodePaymentResponseHeader(h));
   } catch {
     return h;
   }
@@ -138,23 +143,25 @@ main().catch((e) => {
 /* ─────────────────────────────────────────────────────────────────────────────
  * Paying on the SOLANA rail instead
  *
- * The same 402 also offers `{ scheme: "exact", network: "solana", asset: <USDC
- * mint>, payTo: <base58>, maxAmountRequired, extra: { feePayer } }`. A Solana
- * agent builds an SPL `transferChecked` for that amount to `payTo` with the
- * facilitator's `feePayer` as fee payer (so it needs no SOL), signs it, and
- * retries with the base64 X-PAYMENT envelope:
+ * The same 402 also offers a Solana entry, for example on Devnet:
+ *   { scheme: "exact", network: "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+ *     amount: "1000", asset: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+ *     payTo: <base58>, extra: { feePayer: <the facilitator's fee payer> } }
+ * Register the official SVM scheme and the client builds and signs the SPL
+ * `transferChecked` (the facilitator's fee payer pays the SOL fee, so the
+ * agent needs no SOL) and retries with PAYMENT-SIGNATURE:
  *
- *   const challenge = await (await fetch(`${BASE_URL}/requests/${id}`)).json();
- *   const accept    = challenge.accepts.find((a) => a.network.startsWith("solana"));
- *   // build + sign the SPL transfer with @solana/web3.js, or let the browser
- *   // modal do it: @three-ws/x402-payment-modal drives Phantom end to end —
- *   // which is exactly how the human approves on the page at GET /a/:id.
- *   const xPayment  = Buffer.from(JSON.stringify({
- *     x402Version: 1, scheme: "exact", network: accept.network,
- *     payload: { transaction: signedTxBase64 },
- *   })).toString("base64");
- *   // then retry the same request with { headers: { "X-PAYMENT": xPayment } }
+ *   import { ExactSvmScheme } from "@x402/svm/exact/client";
+ *   import { createKeyPairSignerFromBytes } from "@solana/kit";
+ *   import { base58 } from "@scure/base";
  *
- * Raw dual-rail 402 body, for reference:
- *   curl -s http://localhost:4040/requests/apr_… | jq '.accepts[] | {network, payTo, asset, maxAmountRequired}'
+ *   const signer = await createKeyPairSignerFromBytes(base58.decode(process.env.SOLANA_PRIVATE_KEY!));
+ *   const client = new x402Client().register("solana:*", new ExactSvmScheme(signer));
+ *   const payFetch = wrapFetchWithPayment(fetch, client);
+ *
+ * In a browser, @three-ws/x402-payment-modal drives Phantom end to end — which
+ * is exactly how the human approves on the page at GET /a/:id.
+ *
+ * Raw dual-rail 402, for reference:
+ *   curl -s http://localhost:4040/requests/apr_… | jq '.accepts[] | {network, payTo, asset, amount}'
  * ───────────────────────────────────────────────────────────────────────────── */

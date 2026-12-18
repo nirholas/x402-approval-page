@@ -29,12 +29,12 @@ curl -s -X POST http://localhost:4040/requests -H 'content-type: application/jso
 Send `approvalUrl` to a person. Read the invoice the approval is priced at, no wallet needed:
 
 ```bash
-curl -s -X POST http://localhost:4040/requests/apr_.../approve | jq '.accepts[] | {network, maxAmountRequired}'
+curl -s -X POST http://localhost:4040/requests/apr_.../approve | jq '.accepts[] | {network, amount}'
 ```
 
 ```json
-{ "network": "base-sepolia", "maxAmountRequired": "50000" }
-{ "network": "solana",       "maxAmountRequired": "50000" }
+{ "network": "eip155:84532",                          "amount": "50000" }
+{ "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "50000" }
 ```
 
 To play both sides in a browser, open http://localhost:4040/. To run the agent half with a real (throwaway) Base Sepolia key funded from [faucet.circle.com](https://faucet.circle.com): `PRIVATE_KEY=0x... npm run client`.
@@ -55,8 +55,8 @@ Full reference: [docs/api.md](docs/api.md) and [openapi.json](openapi.json).
 ## How an approval works
 
 1. The agent calls `POST /requests` and sends the person `links.approvalUrl`.
-2. The person opens the page, sees who is asking, what for, how much and why the agent could not decide alone, and pays through the checkout modal (Phantom on Solana, an EVM wallet on Base). The page needs the modal package from a CDN.
-3. The facilitator verifies and settles the payment, the request becomes `approved`, and the response carries the signed grant. The receipt is in `X-PAYMENT-RESPONSE`.
+2. The person opens the page, sees who is asking, what for, how much and why the agent could not decide alone, and pays through the checkout modal (Phantom on Solana, an EVM wallet on Base). The page needs the modal package from a CDN. The modal (1.2.x) sends its x402 v2 payment in the older `X-PAYMENT` header and reads `X-PAYMENT-RESPONSE`; the service accepts a v2 payload there and mirrors the receipt to that header.
+3. The facilitator verifies and settles the payment *before* the approval is recorded (paying is the approval, so the grant is only minted for money that moved), the request becomes `approved`, and the response carries the signed grant. The receipt is in `PAYMENT-RESPONSE`.
 4. The agent polls `GET /requests/:id` ($0.001 a look) and gets `approved` with the `grantToken` and the receipt. Paying the approve route twice returns the same grant, not a second grant.
 
 A request nobody touches becomes `expired` at its deadline (default 3600 seconds, at most 86400) and can no longer be approved.
@@ -65,19 +65,19 @@ What the payment is: the amount settles to the service's own pay-to address (`PA
 
 ## Payment behaviour
 
-1. A paid route with no `X-PAYMENT` header answers 402 with one `accepts` entry per enabled rail, even for an id that does not exist. An unknown, declined or expired request has no invoice, so it is challenged at a nominal $0.0001.
-2. With a header that matches a rail, the service first refuses what can never succeed: an unknown id is a 404 `NOT_FOUND`, and approving a declined or expired request is a 409 `ALREADY_DECIDED`. Nothing is settled.
-3. Otherwise the rail's facilitator verifies and settles, and the 200 body carries the answer with the receipt in `X-PAYMENT-RESPONSE`. An already approved request replays its grant for the nominal price.
+1. A paid route with no `PAYMENT-SIGNATURE` header answers 402 (x402 v2: the challenge is in the base64 `PAYMENT-REQUIRED` header and the body, networks are CAIP-2) with one `accepts` entry per enabled rail, even for an id that does not exist. A v1 payment gets a 402 asking the client to upgrade. An unknown, declined or expired request has no invoice, so it is challenged at a nominal $0.0001.
+2. With a header that matches a rail, the service first refuses what can never succeed: an unknown id is a 404 `NOT_FOUND`, and approving a declined or expired request is a 409 `ALREADY_DECIDED`. Nothing is verified or settled.
+3. Otherwise the facilitator verifies the payment. The approve route then settles before its handler records the approval (a failed settlement is a 402 and the request stays pending); the poll settles only after it answered below 400. The 200 body carries the answer with the receipt (`success`, `transaction`, `network`, `payer`) in `PAYMENT-RESPONSE`. An already approved request replays its grant for the nominal price.
 
 | Rail | Default network | Variables | Facilitator default |
 | --- | --- | --- | --- |
-| EVM | `base-sepolia` (`NETWORK=base` for mainnet) | `PAY_TO_ADDRESS` | `FACILITATOR_URL`, `https://x402.org/facilitator` |
-| Solana | `solana` mainnet (`SOLANA_NETWORK=devnet` for devnet) | `SOLANA_PAY_TO_ADDRESS`, `SOLANA_FEE_PAYER` | `SOLANA_FACILITATOR_URL`, `https://facilitator.payai.network` |
+| EVM | Base Sepolia `eip155:84532` (`NETWORK=base` for mainnet) | `PAY_TO_ADDRESS` | `FACILITATOR_URL`: `https://x402.org/facilitator` on testnets, `https://facilitator.payai.network` on mainnet |
+| Solana | Solana Devnet `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` (follows `NETWORK`; `SOLANA_NETWORK` overrides) | `SOLANA_PAY_TO_ADDRESS` | the same facilitator |
 
-Both pay-to addresses default to the public receive addresses of the x402 suite, so payments go to the suite's wallets until you set your own. Three defaults to know before you leave the demo setup (facilitator `/supported` lists checked on 2026-12-10, re-check with `curl <facilitator>/supported`):
+Both pay-to addresses default to the public receive addresses of the x402 suite, so payments go to the suite's wallets until you set your own. Three defaults to know before you leave the demo setup:
 
-- The default EVM facilitator lists test networks only. For `NETWORK=base` set `FACILITATOR_URL=https://facilitator.payai.network`, which lists `base` and `solana`.
-- `SOLANA_FEE_PAYER` defaults to the PayAI devnet sponsor (`2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4`) while the Solana rail defaults to mainnet. For `solana` set it to `CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww`.
+- Both rails default to testnets, and one facilitator settles both: x402.org on testnets, PayAI (free, no key) once `NETWORK=base` moves both rails to mainnet. At startup the server reads the facilitator's `/supported` list and leaves out any rail it cannot settle.
+- The Solana entry carries the facilitator's own `extra.feePayer` from that list, so the payer needs USDC but no SOL.
 - A rail whose pay-to address is missing or malformed is dropped from the 402 with a warning, and the other keeps working.
 
 ## Configuration
@@ -120,7 +120,7 @@ A signed JSON grant with the request id, amount, merchant, a `grantToken`, the a
 
 ### What happens if nobody approves?
 
-The request expires at its deadline. After that it can no longer be approved, and an approve call with a payment attached is refused with a 409 before anything is charged.
+The request expires at its deadline. After that it can no longer be approved, and an approve call with a payment attached is refused with a 409 before the payment is even verified.
 
 ### Can the agent cancel its own request?
 
@@ -128,7 +128,7 @@ Yes. `POST /requests/:id/decline` with the `agentToken` returned at creation wit
 
 ### Am I charged for approving a request that does not exist or is already declined?
 
-No, when the call carries a payment header it is refused with a 404 or 409 before settlement. A request that was already approved is the exception: paying it again returns the same grant for $0.0001.
+No, when the call carries a payment header it is refused with a 404 or 409 before the payment is verified. A request that was already approved is the exception: paying it again returns the same grant for $0.0001.
 
 ### How big can an approval be?
 
@@ -140,4 +140,4 @@ Only through this server's `POST /verify`, or with the `SIGNING_SECRET`. The sig
 
 ### Is it ready for production?
 
-It is a reference service. Set your own pay-to addresses and `SIGNING_SECRET`, pick a facilitator that lists your network, set `SOLANA_FEE_PAYER` for the mainnet Solana rail, set `DATA_FILE` if approvals must survive a restart, and decide whether `GET /requests` should be public.
+It is a reference service. Set your own pay-to addresses and `SIGNING_SECRET`, set `NETWORK=base` (the facilitator then defaults to PayAI; a custom `FACILITATOR_URL` must list your networks), set `DATA_FILE` if approvals must survive a restart, and decide whether `GET /requests` should be public.

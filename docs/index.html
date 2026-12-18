@@ -102,8 +102,8 @@
     <div class="flow">
       <div class="step"><span class="n">1 · 402</span><h3>Request</h3><p>Call a paid route. The server answers <code>402 Payment Required</code> with an <code>accepts</code> array holding both rails.</p></div>
       <div class="step"><span class="n">2 · Sign</span><h3>Pay</h3><p>The 402 offers <strong>two rails</strong> — USDC on Base and USDC on Solana. The human's wallet picks one in the modal; the agent's x402 client picks one for its polls.</p></div>
-      <div class="step"><span class="n">3 · Settle</span><h3>Verify</h3><p>That rail's facilitator verifies and settles on-chain. The server holds no key and pays no gas.</p></div>
-      <div class="step"><span class="n">4 · 200</span><h3>Artifact</h3><p>The signed grant arrives in the response body — decision, amount, merchant, timestamp, and the transaction hash — with the receipt in <code>X-PAYMENT-RESPONSE</code>.</p></div>
+      <div class="step"><span class="n">3 · Settle</span><h3>Verify</h3><p>The facilitator verifies and settles on-chain before the grant is minted. The server holds no key and pays no gas.</p></div>
+      <div class="step"><span class="n">4 · 200</span><h3>Artifact</h3><p>The signed grant arrives in the response body — decision, amount, merchant, timestamp, and the transaction hash — with the receipt in <code>PAYMENT-RESPONSE</code>.</p></div>
     </div>
   </section>
 
@@ -120,15 +120,15 @@ PRIVATE_KEY=0xAgentWallet npx tsx examples/agent-client.ts</pre>
     <h2>Payment rails</h2>
     <div class="tablewrap"><table>
       <tr><th>Rail</th><th>Network</th><th>Asset</th><th>Pays to</th><th>Facilitator</th></tr>
-      <tr><td>EVM</td><td><code>base-sepolia</code> (default) · <code>base</code></td><td>USDC</td><td><code>0x40252CFDF8B20Ed757D61ff157719F33Ec332402</code></td><td><code>x402.org/facilitator</code></td></tr>
-      <tr><td>Solana</td><td><code>solana</code> (default) · <code>solana-devnet</code></td><td>USDC</td><td><code>WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW</code></td><td><code>facilitator.payai.network</code></td></tr>
+      <tr><td>EVM</td><td>Base Sepolia <code>eip155:84532</code> (default) · Base <code>eip155:8453</code></td><td>USDC</td><td><code>0x40252CFDF8B20Ed757D61ff157719F33Ec332402</code></td><td rowspan="2"><code>x402.org/facilitator</code> on testnets, <code>facilitator.payai.network</code> on mainnet</td></tr>
+      <tr><td>Solana</td><td>Solana Devnet (default) · Solana mainnet, following Base</td><td>USDC</td><td><code>WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW</code></td></tr>
     </table></div>
-    <p>Both entries appear in every 402. <strong>Pay in USDC on Base or Solana — your client picks the rail.</strong> Set <code>PAY_TO_ADDRESS</code> / <code>SOLANA_PAY_TO_ADDRESS</code> to receive the funds yourself.</p>
+    <p>Both entries appear in every 402 (x402 v2, in the <code>PAYMENT-REQUIRED</code> header and the body). <strong>Pay in USDC on Base or Solana — your client picks the rail.</strong> Set <code>PAY_TO_ADDRESS</code> / <code>SOLANA_PAY_TO_ADDRESS</code> to receive the funds yourself.</p>
   </section>
   <section>
     <h2>Why the payment is the approval</h2>
     <p>A separate <em>approved</em> flag leaves two things to reconcile: a decision, and money that may or may not have moved. Here there is one event. The human's payment settles on-chain and the same response hands back a signed grant — decision, amount, merchant, timestamp, transaction hash — that the agent can present as proof that a <em>person</em> authorized this specific purchase for this specific amount.</p>
-    <p>That is also why the approve route has no fixed price. It is priced dynamically at the request's own <code>amountUsd</code>, so the 402 challenge <em>is</em> the invoice. Ask for $0.05 and the challenge says <code>maxAmountRequired: "50000"</code>. A request that is unknown, declined or expired has no price: an unpaid call is challenged at a nominal <code>$0.0001</code>, and a call that carries a payment is refused with <code>404</code> or <code>409</code> before anything settles, so the service never takes money for nothing.</p>
+    <p>That is also why the approve route has no fixed price. It is priced dynamically at the request's own <code>amountUsd</code>, so the 402 challenge <em>is</em> the invoice. Ask for $0.05 and the challenge says <code>amount: "50000"</code>. A request that is unknown, declined or expired has no price: an unpaid call is challenged at a nominal <code>$0.0001</code>, and a call that carries a payment is refused with <code>404</code> or <code>409</code> before the payment is even verified, so the service never takes money for nothing.</p>
   </section>
 
   <section>

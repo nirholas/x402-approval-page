@@ -15,12 +15,13 @@ An Express service (TypeScript, port 4040). Free: `POST /requests` (opens a requ
 
 - `src/app.ts`: Express app, paid route prices and prechecks, route handlers (no listen)
 - `src/server.ts`: loads .env and listens on PORT
-- `src/payments.ts`: dual-rail 402 paywall, verify and settle, prechecks that run before settlement
+- `src/payments.ts`: dual-rail x402 v2 paywall: prechecks that run before verification, verify, then settle per route (the poll settles after it answered below 400, the approval settles before its handler)
+- `src/x402.ts`: the shared x402 v2 protocol layer (headers, CAIP-2 networks, one facilitator for both rails, Bazaar extension), copied verbatim across the suite: do not edit it per repo
 - `src/service.ts`: request store, create, approve, decline, outcome, expiry, pricing
 - `src/sign.ts`: canonical JSON and HMAC-SHA256 signing
 - `src/page.ts`: the server-rendered approval page
 - `src/schemas.ts`: route schemas published in the 402 and /.well-known/x402
-- `tests/`: `tsx --test` (refusals before settlement, signing, limits, input)
+- `tests/`: `tsx --test` (refusals before settlement, v2 wire details, signing, limits, input)
 - `docs/`: GitHub Pages site (served from `main` `/docs`)
 - `public/`: served files including the x402 manifest and openapi.json
 - `examples/`: agent client, curl and MCP walkthroughs
@@ -47,7 +48,7 @@ Run the test command above before you consider a change finished. If a command f
 
 ## Conventions
 
-- Anything that can be refused without the payment (unknown id, declined or expired request) belongs in a route `precheck` in `src/app.ts`, because the paywall settles before the handler runs (`tests/paid-validation.test.ts`).
+- Anything that can be refused without the payment (unknown id, declined or expired request) belongs in a route `precheck` in `src/app.ts`, so the facilitator is never asked to verify a payment for it, and above all because the approve route settles before its handler runs (`tests/paid-validation.test.ts`).
 - An unpaid call to a paid route must still get a 402 with both rails, even for an unknown id.
 - Env limits (`MAX_APPROVAL_USD`, `DEFAULT_TTL_SECONDS`) use `positiveEnv` so a typo cannot disable them (`tests/limits.test.ts`).
 - Never return `agentToken` or `grantToken` from the free `GET /requests` listing (`tests/signing-and-listing.test.ts`).

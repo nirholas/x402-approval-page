@@ -1,8 +1,9 @@
 # API reference
 
-Base URL: your deployment (default `http://localhost:4040`). Paid routes speak x402: an unpaid
-request returns `402` with `PaymentRequirements` listing **both** payment rails (USDC on Base
-and USDC on Solana); pay either and retry with `X-PAYMENT`.
+Base URL: your deployment (default `http://localhost:4040`). Paid routes speak x402 v2: an unpaid
+request returns `402` with a `PaymentRequired` object (base64 in the `PAYMENT-REQUIRED` header, and
+as the body) listing **both** payment rails (USDC on Base and USDC on Solana, CAIP-2 networks); pay
+either and retry with `PAYMENT-SIGNATURE`.
 Full machine-readable spec: [`openapi.json`](https://github.com/nirholas/x402-approval-page/blob/main/openapi.json).
 
 ---
@@ -82,7 +83,7 @@ body. There is nothing to wait on and nothing delivered later.
     "expiresAt": "2026-08-07T12:15:00.000Z",
     "decidedAt": "2026-08-07T12:03:11.000Z",
     "note": null,
-    "paymentReceipt": { "success": true, "rail": "evm", "network": "base-sepolia", "transaction": "0x…", "payer": "0x…" },
+    "paymentReceipt": { "success": true, "rail": "evm", "network": "eip155:84532", "transaction": "0x…", "payer": "0x…" },
     "grantToken": "grt_…",
     "secondsRemaining": 709,
     "checkedAt": "2026-08-07T12:03:20.000Z"
@@ -98,7 +99,9 @@ body. There is nothing to wait on and nothing delivered later.
 | `declined` | A human said no. `note` may explain. | Do not retry this request. |
 | `expired` | Nobody acted before `expiresAt`. | Open a new request if it still matters. |
 
-**Errors**: `402`, `404 NOT_FOUND` (free: refused before settlement once the call carries an `X-PAYMENT` header).
+**Errors**: `402`, `404 NOT_FOUND` (free: refused before verification once the call carries a `PAYMENT-SIGNATURE` header).
+
+The poll is settled only after it answered below 400.
 
 ---
 
@@ -108,12 +111,15 @@ The **human's** route. Priced dynamically at exactly the amount the agent asked 
 authorize, so the 402 challenge is itself the invoice:
 
 ```bash
-curl -s -X POST http://localhost:4040/requests/apr_…/approve | jq '.accepts[] | {network, maxAmountRequired}'
-# { "network": "base-sepolia", "maxAmountRequired": "50000" }   ← $0.05, not a flat fee
-# { "network": "solana",       "maxAmountRequired": "50000" }
+curl -s -X POST http://localhost:4040/requests/apr_…/approve | jq '.accepts[] | {network, amount}'
+# { "network": "eip155:84532",                          "amount": "50000" }   ← $0.05, not a flat fee
+# { "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "50000" }
 ```
 
-Paying it **is** the approval. The signed grant comes back in the same response.
+Paying it **is** the approval. This route settles the payment *before* the handler records the
+approval, so a grant is only minted for money that moved (a failed settlement is a `402` and the
+request stays pending), and the grant's `paymentReceipt` carries the settled transaction. The
+signed grant comes back in the same response.
 
 **`200`**
 
@@ -130,18 +136,18 @@ Paying it **is** the approval. The signed grant comes back in the same response.
     "approvedAt": "2026-08-07T12:03:11.000Z",
     "expiresAt": "2026-08-07T12:15:00.000Z",
     "grantToken": "grt_…",
-    "paymentReceipt": { "success": true, "rail": "solana", "network": "solana", "transaction": "5Kd…", "payer": "…" }
+    "paymentReceipt": { "success": true, "rail": "solana", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "transaction": "5Kd…", "payer": "…" }
   },
   "signature": "hex…", "algorithm": "HMAC-SHA256", "canonicalization": "sorted-keys-json"
 }
 ```
 
-Idempotent: paying twice returns the same grant rather than minting a second one or charging
-again. The paywall runs before the lookup, so an unpaid call gets the 402 challenge whether or not
+Idempotent: paying twice returns the same grant rather than minting a second one (the replay
+costs the nominal price). The paywall runs before the lookup, so an unpaid call gets the 402 challenge whether or not
 the id exists. A request that is unknown or already decided has no invoice to quote and is
-challenged at a nominal **$0.0001**. Once the call carries an `X-PAYMENT` header, an unknown id
-is a `404` and a declined or expired request a `409`, both answered before the payment settles, so
-neither costs anything. An already approved request settles at the nominal price and replays its
+challenged at a nominal **$0.0001**. Once the call carries a `PAYMENT-SIGNATURE` header, an unknown id
+is a `404` and a declined or expired request a `409`, both answered before the payment is
+verified, so neither costs anything. An already approved request settles at the nominal price and replays its
 grant.
 
 **Errors**: `402`, `404 NOT_FOUND` and `409 ALREADY_DECIDED` (both free: refused before settlement).
@@ -194,7 +200,7 @@ whitespace — so anyone holding the `SIGNING_SECRET` can reproduce the signatur
 
 ## GET /health — free
 
-`{ ok: true, service: "x402-approval-page", rails: ["base", "solana"] }`.
+`{ ok: true, service: "x402-approval-page", rails: ["eip155:84532", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"] }` (the live rails, CAIP-2).
 
 ## GET /skill.md, GET /.well-known/x402 — free
 
@@ -216,7 +222,7 @@ Dual-rail: `accepts` always lists **both** USDC on Base and USDC on Solana. Pay 
 
 ```json
 {
-  "x402Version": 1,
+  "x402Version": 2,
   "error": "Payment required — pay in USDC on Base or Solana; your client picks the rail.",
   "resource": {
     "url": "http://localhost:4040/requests/apr_af7c54673f48500a11",
@@ -225,28 +231,27 @@ Dual-rail: `accepts` always lists **both** USDC on Base and USDC on Solana. Pay 
   },
   "accepts": [
     {
-      "scheme": "exact", "network": "base-sepolia", "maxAmountRequired": "1000",
-      "resource": "http://localhost:4040/requests/apr_af7c54673f48500a11",
+      "scheme": "exact", "network": "eip155:84532", "amount": "1000",
       "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
       "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
       "maxTimeoutSeconds": 60, "extra": { "name": "USDC", "version": "2" }
     },
     {
-      "scheme": "exact", "network": "solana", "maxAmountRequired": "1000", "amount": "1000",
-      "resource": "http://localhost:4040/requests/apr_af7c54673f48500a11",
+      "scheme": "exact", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "1000",
       "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
-      "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
       "maxTimeoutSeconds": 60,
-      "extra": { "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4", "name": "USDC", "decimals": 6 }
+      "extra": { "feePayer": "<the facilitator's fee payer>" }
     }
-  ]
+  ],
+  "extensions": { "bazaar": { "info": { "input": { … }, "output": { … } }, "schema": { … } } }
 }
 ```
 
 Amounts are atomic units — USDC has 6 decimals, so `1000` is $0.001 and `50000` is $0.05.
 
-On success the `200` carries the artifact in the body and the receipt in `X-PAYMENT-RESPONSE`
-(base64 JSON: `{success, rail, network, transaction, payer}`).
+On success the `200` carries the artifact in the body and the receipt in `PAYMENT-RESPONSE`
+(base64 x402 v2 `SettleResponse`: `{success, transaction, network, payer}`).
 
 ## Error codes
 
@@ -255,6 +260,6 @@ On success the `200` carries the artifact in the body and the receipt in `X-PAYM
 | 400 | `INVALID_AMOUNT` / `AMOUNT_TOO_LARGE` / `REASON_REQUIRED` / `INVALID_TTL` / `INVALID_REQUEST` | malformed request; `AMOUNT_TOO_LARGE` means it exceeds `MAX_APPROVAL_USD` |
 | 402 | (x402) | payment required — pay and retry |
 | 403 | `BAD_AGENT_TOKEN` | the `agentToken` does not match this request |
-| 404 | `NOT_FOUND` | unknown request id (free on paid routes: answered before settlement) |
-| 409 | `ALREADY_DECIDED` | already declined or expired; on `/approve` and `/decline` also already approved (free on paid routes: answered before settlement) |
+| 404 | `NOT_FOUND` | unknown request id (free on paid routes: answered before the payment is verified) |
+| 409 | `ALREADY_DECIDED` | already declined or expired; on `/approve` and `/decline` also already approved (free on paid routes: answered before the payment is verified) |
 | 500 | `INTERNAL` | unexpected error |

@@ -37,12 +37,16 @@ there is never anything pending on the server's side that you have to wait for.
 
 ```ts
 import { privateKeyToAccount } from "viem/accounts";
-import { selectPaymentRequirements } from "x402/client";
-import { wrapFetchWithPayment } from "x402-fetch";
+import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
 
-// Pin the selector to the EVM entry — a viem wallet can't sign the Solana one.
-const payFetch = wrapFetchWithPayment(fetch, privateKeyToAccount(process.env.PRIVATE_KEY),
-  undefined, (reqs) => selectPaymentRequirements(reqs, "base-sepolia", "exact"));
+// Register only the EVM scheme — a viem wallet can't sign the Solana entry, so
+// the client picks the Base entry of every 402.
+const client = new x402Client().register(
+  "eip155:*",
+  new ExactEvmScheme(privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`)),
+);
+const payFetch = wrapFetchWithPayment(fetch, client);
 
 // 1. Ask. Free.
 const { requestId, links } = await (await fetch(`${BASE}/requests`, {
@@ -84,17 +88,18 @@ Fill in `merchant`, `description` and `resource` too. The page renders them; a r
 
 ## Protocol version
 
-This service speaks **x402 v1**. The challenge body is
-`{ x402Version: 1, error, resource, accepts[] }`, and every `accepts[]` entry carries the
-route's invocation contract in `outputSchema` — `input` (HTTP method, path/query params, JSON
-body fields) and `output` (JSON Schema of the success body) — so a client can build a correct
-call and validate the response straight from the 402 it just received, without fetching the
-OpenAPI document first.
+This service speaks **x402 v2**. The challenge is
+`{ x402Version: 2, error, resource, accepts[], extensions }`, sent base64 in the
+`PAYMENT-REQUIRED` header and as the body. Networks are CAIP-2 ids (`eip155:84532`,
+`solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1`). The route's invocation contract rides in the Bazaar
+extension (`extensions.bazaar`) — `input` (HTTP method, path/query params, JSON body fields) and
+`output` (JSON Schema of the success body) — so a client can build a correct call and validate
+the response straight from the 402 it just received, without fetching the OpenAPI document first.
 
-x402 **v2** moves those schemas to `extensions.bazaar.schema` and switches to CAIP-2 network
-ids. It is a planned future upgrade for [agentcash](https://agentcash.com) compatibility;
-switching today would break the `x402-fetch` clients shipped in `examples/`, so v1 remains the
-wire format until the ecosystem's clients speak both.
+Pay with the `PAYMENT-SIGNATURE` header; the receipt comes back in `PAYMENT-RESPONSE`. A v1 client
+that sends `X-PAYMENT` gets a 402 telling it to upgrade. (The browser payment modal 1.2.x sends a
+v2 payload under the old `X-PAYMENT` name; that one is accepted, and its receipt is mirrored to
+`X-PAYMENT-RESPONSE`.)
 
 ## What you get back
 
@@ -109,7 +114,7 @@ On approval, the **grant** — and it is worth being precise about what it prove
   "resource": "POST https://tablebook.example.com/book",
   "approvedAt": "2026-08-07T12:03:11.000Z",
   "grantToken": "grt_…",
-  "paymentReceipt": { "success": true, "rail": "evm", "network": "base-sepolia", "transaction": "0x…", "payer": "0x…" }
+  "paymentReceipt": { "success": true, "rail": "evm", "network": "eip155:84532", "transaction": "0x…", "payer": "0x…" }
 }
 ```
 
@@ -129,21 +134,27 @@ matters; opening five is not.
 **Pay in USDC on Base or Solana — your client picks the rail.** Both paid routes answer an
 unpaid request with a single `402` whose `accepts` array carries both:
 
-| rail | network | asset | payTo | signs |
+| rail | network (CAIP-2) | asset | payTo | signs |
 |---|---|---|---|---|
-| EVM | `base-sepolia` (default) / `base` | USDC (`0x036C…CF7e` on Sepolia) | `0x40252CFDF8B20Ed757D61ff157719F33Ec332402` | EIP-3009 `transferWithAuthorization` |
-| Solana | `solana` (default) / `solana-devnet` | USDC (`EPjF…TDt1v`) | `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW` | SPL `transferChecked` |
+| EVM | Base Sepolia `eip155:84532` (default) / Base `eip155:8453` | USDC (`0x036C…CF7e` on Base Sepolia) | `0x40252CFDF8B20Ed757D61ff157719F33Ec332402` | EIP-3009 `transferWithAuthorization` |
+| Solana | Solana Devnet `solana:EtWT…` (default) / mainnet `solana:5eyk…` | USDC (`4zMM…DncDU` on Devnet) | `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW` | SPL `transferChecked` |
 
-Verification and settlement go to that rail's facilitator — the server never holds a key, and
-the Solana lane's sponsor pays the SOL fee, so a paying agent needs only USDC.
+Solana follows the EVM side (Devnet with Base Sepolia, mainnet with Base). Verification and
+settlement go to one facilitator for both rails (x402.org on testnets, PayAI on mainnet) — the
+server never holds a key, and the facilitator's fee payer (`extra.feePayer`) pays the SOL fee, so
+a paying agent needs only USDC.
 
-The approve route's price is **dynamic**: `maxAmountRequired` is the request's own `amountUsd`
+The poll is settled only after it answered below 400. The approve route settles *before* it
+records the approval: paying is the approval, so the grant is only minted for money that moved,
+and it carries the settled transaction.
+
+The approve route's price is **dynamic**: `amount` is the request's own `amountUsd`
 in atomic units, so the challenge is the invoice. Challenge first, validate second — an unpaid
 call always gets a 402 with both rails, even for an id that does not exist, so you can inspect the
 payment requirements before you commit to anything. An unknown or already-decided request has no
-invoice to quote and is challenged at a nominal `$0.0001`. Once your call carries an `X-PAYMENT`
+invoice to quote and is challenged at a nominal `$0.0001`. Once your call carries a `PAYMENT-SIGNATURE`
 header, an unknown id is a free `404` and a declined or expired request a free `409`, both answered
-before anything settles. An already approved request settles at the nominal price and replays its grant.
+before the payment is verified. An already approved request settles at the nominal price and replays its grant.
 
 ## A note on the links
 

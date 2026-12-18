@@ -1,8 +1,10 @@
 import express from "express";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderApprovalPage } from "./page.js";
-import { paywall, type RoutePrices } from "./payments.js";
+import { paymentReceipt, paywall, type RoutePrices } from "./payments.js";
 import { ROUTE_SCHEMAS } from "./schemas.js";
+import { liveManifest, rails as liveRails, X402_CORS } from "./x402.js";
 import {
   ApprovalError,
   approveProblem,
@@ -40,8 +42,12 @@ function problemOf(e: ApprovalError | null): { status: number; body: unknown } |
  * see. An id that is unknown or already decided cannot be invoiced, so it is
  * challenged at `NOMINAL_PRICE`. Once a call carries a payment, the `precheck`
  * refuses what can never succeed (an unknown id, a declined or expired request)
- * with a 404 / 409 before anything settles. An already approved request still
- * settles at the nominal price and replays its grant.
+ * with a 404 / 409 before anything is verified. An already approved request
+ * still settles at the nominal price and replays its grant.
+ *
+ * The poll settles only after it answered (a read). The approval settles
+ * *before* its handler: paying is the approval, so the grant must only be
+ * minted for money that actually moved, and it records the settled transaction.
  */
 export const PRICES: RoutePrices = {
   "GET /requests/*": {
@@ -54,6 +60,9 @@ export const PRICES: RoutePrices = {
     price: (req) => priceFor(String(req.path.split("/")[2] ?? "")),
     description: "Human approval — paying this is the approval; returns the signed grant",
     precheck: (req) => problemOf(approveProblem(idOf(req))),
+    // Settle first: the handler mints an irreversible grant that carries the
+    // settled transaction, so it must only run once the funds have moved.
+    settle: "before",
     ...ROUTE_SCHEMAS["POST /requests/*/approve"],
   },
 };
@@ -66,8 +75,13 @@ app.use(express.json({ limit: "256kb" }));
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "content-type, x-payment");
-  res.setHeader("Access-Control-Expose-Headers", "x-payment-response");
+  // PAYMENT-SIGNATURE for x402 v2 clients; X-PAYMENT for the payment modal 1.2.x,
+  // which sends a v2 payload under the old name and reads X-PAYMENT-RESPONSE.
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    [...X402_CORS.allowHeaders, "X-PAYMENT", "Idempotency-Key", "X-Idempotency-Key"].join(", "),
+  );
+  res.setHeader("Access-Control-Expose-Headers", [...X402_CORS.exposeHeaders, "X-PAYMENT-RESPONSE"].join(", "));
   if (req.method === "OPTIONS") {
     res.status(204).end();
     return;
@@ -77,7 +91,7 @@ app.use((req, res, next) => {
 
 // Browser Solana checkout. Phantom signs serialized transactions rather than
 // typed data, so the payment modal POSTs here to have the SPL transferChecked
-// built (`prepare`) and the signed tx wrapped into the X-PAYMENT envelope
+// built (`prepare`) and the signed tx wrapped into an x402 v2 payment payload
 // (`encode`). This is checkout construction only — verification and settlement
 // happen in payments.ts through the x402 facilitator, like every other rail.
 // The EVM lane needs nothing server-side.
@@ -86,12 +100,28 @@ await mountSolanaCheckout(app);
 // Dual-rail x402: both paid routes offer USDC on Base *and* USDC on Solana.
 app.use(paywall(PRICES));
 
+// Discovery manifest with the live rails (networks, payTo, facilitator) —
+// before express.static, which would serve the static file as-is. Read on first
+// use from the working directory, like the other files under public/.
+let manifest: Record<string, unknown> | null = null;
+app.get("/.well-known/x402", async (_req, res, next) => {
+  try {
+    manifest ??= JSON.parse(
+      readFileSync(join(process.cwd(), "public", ".well-known", "x402"), "utf8"),
+    ) as Record<string, unknown>;
+  } catch {
+    next();
+    return;
+  }
+  res.type("application/json").send(JSON.stringify(await liveManifest(manifest), null, 2));
+});
+
 app.use(express.static(join(process.cwd(), "public"), { dotfiles: "allow", index: false }));
 
 // ---------------------------------------------------------------- free routes
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, service: "x402-approval-page", rails: ["base", "solana"] });
+  res.json({ ok: true, service: "x402-approval-page", rails: liveRails().map((r) => r.network) });
 });
 
 app.get("/skill.md", (_req, res) => {
@@ -156,22 +186,16 @@ app.get("/requests", (req, res) => {
  * POST /requests/:id/approve — priced at the request's own amount.
  *
  * The paywall has already verified and settled the human's payment by the time
- * this handler runs, so reaching it *is* the approval. The signed grant goes
- * back in the same response, and the settlement receipt rides in
- * X-PAYMENT-RESPONSE — which is also what the agent will see on its next poll.
+ * this handler runs (this route settles first), so reaching it *is* the
+ * approval. The signed grant goes back in the same response, and the
+ * settlement receipt rides in PAYMENT-RESPONSE; the grant stores the same
+ * receipt (rail, network, transaction, payer), which is what the agent will see
+ * on its next poll.
  */
 app.post("/requests/:id/approve", (req, res) => {
   try {
-    const receiptHeader = res.getHeader("X-PAYMENT-RESPONSE");
-    let receipt: Record<string, unknown> | null = null;
-    if (typeof receiptHeader === "string") {
-      try {
-        receipt = JSON.parse(Buffer.from(receiptHeader, "base64").toString("utf8")) as Record<string, unknown>;
-      } catch {
-        receipt = { raw: receiptHeader };
-      }
-    }
-    res.json(approve(req.params.id, receipt));
+    const receipt = paymentReceipt(res);
+    res.json(approve(req.params.id, receipt ? { ...receipt } : null));
   } catch (e) {
     handleError(res, e);
   }
